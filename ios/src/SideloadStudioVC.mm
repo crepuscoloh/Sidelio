@@ -2,8 +2,6 @@
 #import "SidelioBridge.h"
 #import "SidelioTheme.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
-#include <condition_variable>
-#include <mutex>
 
 @implementation SideloadStudioVC {
     UIScrollView *_scroll;
@@ -191,7 +189,7 @@
     [inner addArrangedSubview:_nameField];
     [inner addArrangedSubview:_bundleField];
 
-    auto makeSwitchRow = ^UIView *(NSString *title, UISwitch **outSw, BOOL on) {
+    auto makeSwitchRow = ^UIView *(NSString *title, UISwitch *sw) {
         UIStackView *r = [[UIStackView alloc] init];
         r.axis = UILayoutConstraintAxisHorizontal;
         r.alignment = UIStackViewAlignmentCenter;
@@ -199,18 +197,18 @@
         l.text = title;
         l.font = [UIFont systemFontOfSize:13.5];
         l.textColor = [SidelioTheme textPrimary];
-        UISwitch *sw = [[UISwitch alloc] init];
-        sw.on = on;
         sw.onTintColor = [SidelioTheme violet];
-        *outSw = sw;
         [r addArrangedSubview:l];
         [r addArrangedSubview:sw];
         return r;
     };
 
-    [inner addArrangedSubview:makeSwitchRow(@"Abilita File Sharing (App File)", &_fileShareSw, NO)];
-    [inner addArrangedSubview:makeSwitchRow(@"Rimuovi PlugIns (risparmia App ID)", &_removePluginsSw, NO)];
-    [inner addArrangedSubview:makeSwitchRow(@"Abilita JIT (get-task-allow)", &_jitSw, NO)];
+    _fileShareSw = [[UISwitch alloc] init];
+    _removePluginsSw = [[UISwitch alloc] init];
+    _jitSw = [[UISwitch alloc] init];
+    [inner addArrangedSubview:makeSwitchRow(@"Abilita File Sharing (App File)", _fileShareSw)];
+    [inner addArrangedSubview:makeSwitchRow(@"Rimuovi PlugIns (risparmia App ID)", _removePluginsSw)];
+    [inner addArrangedSubview:makeSwitchRow(@"Abilita JIT (get-task-allow)", _jitSw)];
 
     UIButton *tweakBtn = [SidelioTheme makeGlassButtonWithTitle:@"+ Inietta Tweak (.dylib / .deb)"];
     [tweakBtn addTarget:self action:@selector(onPickTweak) forControlEvents:UIControlEventTouchUpInside];
@@ -389,34 +387,29 @@
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         auto twofa = [self](const std::string &prompt) -> std::string {
-            std::mutex m;
-            std::condition_variable cv;
-            bool done = false;
-            std::string code;
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            __block NSString *enteredCode = nil;
+            NSString *msg = [NSString stringWithUTF8String:prompt.c_str()];
             dispatch_async(dispatch_get_main_queue(), ^{
                 UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Apple ID 2FA"
-                                                                            message:[NSString stringWithUTF8String:prompt.c_str()]
+                                                                            message:msg
                                                                      preferredStyle:UIAlertControllerStyleAlert];
                 [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
                     tf.placeholder = @"000000";
                     tf.keyboardType = UIKeyboardTypeNumberPad;
                 }];
                 [ac addAction:[UIAlertAction actionWithTitle:@"Verifica" style:UIAlertActionStyleDefault handler:^(UIAlertAction *) {
-                    std::lock_guard<std::mutex> lk(m);
-                    code = (ac.textFields.firstObject.text ?: @"").UTF8String;
-                    done = true;
-                    cv.notify_one();
+                    enteredCode = ac.textFields.firstObject.text;
+                    dispatch_semaphore_signal(sem);
                 }]];
                 [ac addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:^(UIAlertAction *) {
-                    std::lock_guard<std::mutex> lk(m);
-                    done = true;
-                    cv.notify_one();
+                    enteredCode = nil;
+                    dispatch_semaphore_signal(sem);
                 }]];
                 [self presentViewController:ac animated:YES completion:nil];
             });
-            std::unique_lock<std::mutex> lk(m);
-            cv.wait(lk, [&]() { return done; });
-            return code;
+            dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+            return enteredCode ? std::string([enteredCode UTF8String]) : std::string{};
         };
 
         auto res = [SidelioBridge shared].engine.execute_sideload(

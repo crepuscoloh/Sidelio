@@ -85,7 +85,7 @@
             }
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            self->_entries = std::move(all);
+            self->_entries = all;
             self->_statusLbl.text = [NSString stringWithFormat:@"Trovate %zu app nei repository!", self->_entries.size()];
             [self rebuildApps];
         });
