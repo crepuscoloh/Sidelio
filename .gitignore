@@ -1,0 +1,15 @@
+build/
+build_*/
+out/
+dist/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.ipa
+*.dmg
+*.deb
+*.tar.gz
+*.zip

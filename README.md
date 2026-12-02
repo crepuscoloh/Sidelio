@@ -1,0 +1,92 @@
+<div align="center">
+  <img src="assets/sidelio_icon.png" width="128" height="128" alt="Sidelio Logo"/>
+  <h1>Sidelio</h1>
+  <p><strong>Next-Generation Native C++20 iOS Sideloading Suite — Windows • Linux • macOS • iOS On-Device</strong></p>
+  <p>Created by <strong>crepuscolo</strong></p>
+</div>
+
+---
+
+## ✨ Panoramica / Overview
+
+**Sidelio** è una suite rivoluzionaria per il sideloading di applicazioni iOS scritta interamente in **C++20 nativo** ad altissime prestazioni. Progettata per offrire tutte le potenzialità di Sideloadly — e superarle — con un'interfaccia **Obsidian Aurora** fluida a 60fps e un motore unificato `sidelio_core` condiviso tra **Windows, Linux, macOS, iOS On-Device (`Sidelio-iOS.ipa`)** e **Sidelio Relay Server**.
+
+### 🚀 Funzionalità Principali
+
+- **Motore Mach-O & Firma C++20 Nativa (`MachoSigner`)**
+  - Firma binari Thin 32/64-bit e Fat/Universal (`arm64`/`arm64e`), librerie `.dylib`, `.framework` e App Extensions `.appex` ricorsivamente senza dipendenze esterne.
+  - Genera `_CodeSignature/CodeResources` (SHA-1 & SHA-256), `CodeDirectory` v20400, DER Entitlements (`0xfade7172`) e firma PKCS#7/CMS OpenSSL 3 con attributi Apple `CDHashes` (`1.2.840.113635.100.9.1` & `.2`).
+- **Apple ID Gratuito (7 Giorni) — Stile Sideloadly**
+  - Autenticazione **Apple GrandSlam SRP-6a (2048-bit RFC 5054)** + **2FA (Trusted Device / SMS)** + **Anisette v3** multi-server con failover automatico e protezione **Client-Info 2026** contro l'errore GSA `-80045`.
+  - Gestione automatica Developer Portal (`QH65B2`): Team, Registrazione UDID, Certificato Dev CSR, App ID e Download Provisioning Profile.
+- **Certificati a Pagamento (KravaSign, MapleSign, Apple Developer, Enterprise)**
+  - Importazione nativa di **`.p12` + `.mobileprovision` / `.mobilecert`** oppure **Auto-Import 1-click di pacchetti `.zip` (KravaSign / MapleSign)** con rilevamento automatico della password.
+  - **Verifica Revoca OCSP Live** direttamente verso i server OCSP Apple (`VALIDO` / `REVOCATO`), contatore giorni residui e visualizzazione Team ID / dispositivi.
+- **Opzioni Avanzate Sideloadly++ & Tweak Injection**
+  - Personalizzazione Nome App, Bundle ID (con remapping automatico delle `.appex`), Versione e iOS Minimo.
+  - **Iniezione Tweak (`.dylib`, `.framework`, `.deb`)**: inietta `LC_LOAD_DYLIB` / `LC_LOAD_WEAK_DYLIB` direttamente nell'header Mach-O e riscrive riferimenti `CydiaSubstrate`.
+  - `UIFileSharingEnabled`, rimozione `UISupportedDevices`, rimozione `PlugIns` & `Watch` (per risparmiare slot App ID gratuiti), abilitazione **JIT (`get-task-allow`)**, icona custom e decodifica nativa delle icone **Apple CgBI PNG**.
+- **Stack Dispositivi Apple Puro C++20**
+  - `usbmuxd` + `lockdownd` (TLS OpenSSL) + `AFC` (`CFA6LPAA`) + `installation_proxy` + `misagent` per installazione diretta USB e Wi-Fi senza dipendenze fragili.
+- **Store & Repository JSON (Compatibile AltStore / SideStore / Feather)**
+  - Aggiungi fonti JSON, cerca app e scaricale direttamente nello Studio con 1 click.
+
+---
+
+## 📱 Rivoluzionaria Versione iOS On-Device (`Tri-Core On-Device Engine`)
+
+L'app nativa **`Sidelio-iOS.ipa`** integra l'intero motore `sidelio_core` C++20 compilato nativamente per `arm64-apple-ios` e supporta sia **certificati gratuiti (Apple ID)** sia **certificati a pagamento come KravaSign (`.p12` + `.mobileprovision`/`.mobilecert`)** con **3 motori di installazione on-device**:
+
+1. **Engine 1 — Loopback Lockdown VPN (Gratis & Paid, 100% On-Device, Zero PC)**
+   - Esporta il file `.mobiledevicepairing` dal tuo iPhone con 1 click da Sidelio Desktop (`On-Device & Relay`).
+   - Attiva un tunnel loopback VPN su iOS (es. StosVPN / WireGuard verso `10.7.0.1`) e Sidelio iOS comunica direttamente con il proprio `lockdownd` (`10.7.0.1:62078`) per firmare, installare e rinnovare app ogni 7 giorni completamente on-device!
+2. **Engine 2 — Local HTTPS Ghost-Server (`itms-services://`, Paid Cert, 100% On-Device)**
+   - Sidelio iOS firma l'IPA localmente sul processore dell'iPhone in C++20 (la tua chiave `.p12` **non lascia MAI il dispositivo!**), avvia un server HTTPS OpenSSL integrato su `127.0.0.1:8443` e lancia l'installazione OTA nativa di iOS.
+3. **Engine 3 — Sidelio Zero-Trust Relay Server (`sidelio-server`)**
+   - Connettiti a un'istanza `sidelio-server` (avviabile direttamente da Sidelio Desktop o su qualsiasi VPS/Cloudflare Tunnel): l'iPhone firma l'IPA localmente e carica solo il pacchetto già firmato per ottenere un link HTTPS effimero `itms-services://` (auto-eliminato dopo l'installazione).
+
+---
+
+## 📸 Screenshots
+
+| Sideload Studio | Certificate Vault (KravaSign + Anisette v3) |
+|---|---|
+| ![Sideload Studio](docs/studio.png) | ![Cert Vault](docs/vault.png) |
+
+| On-Device & Relay Bridge | Credits — crepuscolo |
+|---|---|
+| ![On-Device & Relay](docs/ondevice.png) | ![Credits](docs/credits.png) |
+
+---
+
+## 📦 Download (GitHub Releases)
+
+Scarica i binari precompilati dalla sezione **[Releases](https://github.com/crepuscoloh/Sidelio/releases)**:
+
+- **Windows (x64)**: `Sidelio-v1.0.0-Windows-x64.zip` (`Sidelio.exe`, `sidelio-cli.exe`, `sidelio-server.exe`)
+- **Linux (x86_64)**: `Sidelio-v1.0.0-Linux-x86_64.tar.gz` & `Sidelio-v1.0.0-Linux-x86_64.deb`
+- **macOS (arm64 / Apple Silicon)**: `Sidelio-v1.0.0-macOS-arm64.dmg` (`Sidelio.app`, `sidelio-cli`, `sidelio-server`)
+- **iOS On-Device (arm64)**: `Sidelio-v1.0.0-iOS-OnDevice.ipa` (installabile via Sidelio Desktop, Sideloadly, TrollStore o KravaSign!)
+
+---
+
+## 🛠 Compilazione da Sorgente
+
+### Linux / macOS / Windows
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+### iOS On-Device (`.ipa`, richiede macOS + Xcode)
+```bash
+./ios/build_ios.sh
+```
+
+---
+
+## 👤 Crediti
+
+Sviluppato con passione da **crepuscolo**.
+Licenza [MIT](LICENSE).
