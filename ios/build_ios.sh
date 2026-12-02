@@ -5,7 +5,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="${1:-$ROOT_DIR/build_ios}"
-OUT_IPA="${2:-$ROOT_DIR/Sidelio-v1.0.0-iOS-OnDevice.ipa}"
+OUT_IPA="${2:-$ROOT_DIR/Sidelio-v1.1.0-iOS-OnDevice.ipa}"
 OPENSSL_VER="3.3.2"
 
 mkdir -p "$BUILD_DIR"

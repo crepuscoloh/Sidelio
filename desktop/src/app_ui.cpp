@@ -95,6 +95,11 @@ void start_sideload_job(AppState& s) {
     req.patch.remove_plugins = s.remove_plugins;
     req.patch.remove_watch_app = s.remove_watch_app;
     req.patch.enable_jit_entitlement = s.enable_jit;
+    req.patch.clone_app = s.clone_app;
+    req.patch.strip_min_ios = s.strip_min_ios;
+    req.patch.remove_url_schemes = s.remove_url_schemes;
+    req.patch.force_ipad_fullscreen = s.force_ipad_fullscreen;
+    req.patch.compression_level = std::clamp(s.compression_level, 0, 9);
 
     req.use_paid_cert = s.use_paid_cert;
     if (req.use_paid_cert) {
@@ -174,6 +179,41 @@ void start_sideload_job(AppState& s) {
     });
 }
 
+void start_ipa_url_download(AppState& s, const std::string& url) {
+    if (url.empty() || s.downloading_ipa.exchange(true)) return;
+    s.download_progress.store(0.05f);
+    std::string filename = "downloaded_" + Crypto::random_uuid_upper().substr(0, 8) + ".ipa";
+    auto slash = url.find_last_of('/');
+    if (slash != std::string::npos && slash + 1 < url.size()) {
+        std::string cand = url.substr(slash + 1);
+        auto q = cand.find('?');
+        if (q != std::string::npos) cand = cand.substr(0, q);
+        if (cand.size() > 4) filename = cand;
+    }
+    fs::path dl_dir = fs::path(s.engine.vault().data_dir()) / "downloads";
+    std::error_code ec;
+    fs::create_directories(dl_dir, ec);
+    std::string dest = (dl_dir / filename).string();
+
+    s.push_log(LogLevel::Info, std::string(s.tr("Download IPA da URL: ", "Downloading IPA from URL: ")) + url);
+    s.set_toast(s.tr("Download IPA avviato...", "IPA download started..."));
+
+    s.workers.emplace_back([&s, url, dest]() {
+        std::string err;
+        bool ok = RepoStore::download_file(
+            url, dest,
+            [&s](float p, const std::string&) { s.download_progress.store(p); },
+            &err);
+        if (ok) {
+            load_ipa_file(s, dest);
+        } else {
+            s.set_toast(err.empty() ? "Download fallito" : err, true);
+            s.push_log(LogLevel::Error, err);
+        }
+        s.downloading_ipa.store(false);
+    });
+}
+
 // ======================= PAGE 1: SIDELOAD STUDIO =======================
 void render_studio_page(AppState& s, float /*time_sec*/) {
     ImGui::PushFont(s.fonts.title);
@@ -181,33 +221,33 @@ void render_studio_page(AppState& s, float /*time_sec*/) {
     ImGui::PopFont();
     ImGui::SameLine();
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 6.0f);
-    status_badge("C++20 NATIVE ENGINE", colors::kVioletSoft, colors::kCyan);
+    status_badge("C++20 STEALTH ENGINE", colors::kVioletSoft, colors::kTextPrimary);
 
     ImGui::PushStyleColor(ImGuiCol_Text, colors::kVecMuted);
     ImGui::TextUnformatted(s.tr(
-        "Trascina un file .ipa, personalizza opzioni Sideloadly++, firma con Apple ID gratuito o certificato Paid (.p12 / .mobilecert).",
-        "Drop an .ipa, customize Sideloadly++ options, sign with Free Apple ID or Paid Cert (.p12 / .mobilecert)."));
+        "Trascina un file .ipa / .tipa, scarica da URL, personalizza opzioni Sideloadly++, firma con Apple ID gratuito o Cert Paid (.p12 / .mobilecert).",
+        "Drop an .ipa / .tipa, download from URL, customize Sideloadly++ options, sign with Free Apple ID or Paid Cert (.p12 / .mobilecert)."));
     ImGui::PopStyleColor();
     ImGui::Spacing();
 
     float avail_w = ImGui::GetContentRegionAvail().x;
     float avail_h = ImGui::GetContentRegionAvail().y;
-    float left_w = avail_w * 0.54f;
+    float left_w = avail_w * 0.55f;
     float right_w = avail_w - left_w - 14.0f;
 
     // LEFT COLUMN: IPA Dropzone + Sideloadly++ Power Options
     ImGui::BeginGroup();
     {
         // Hero IPA Drop / Preview Card
-        begin_glass_card("##ipa_hero", ImVec2(left_w, 168.0f), !s.has_ipa);
+        begin_glass_card("##ipa_hero", ImVec2(left_w, 142.0f), !s.has_ipa);
         if (!s.has_ipa) {
             ImVec2 cpos = ImGui::GetCursorScreenPos();
             ImVec2 csz = ImGui::GetContentRegionAvail();
             ImDrawList* dl = ImGui::GetWindowDrawList();
             dl->AddRect(cpos, ImVec2(cpos.x + csz.x, cpos.y + csz.y),
-                        IM_COL32(124, 92, 255, 130), 12.0f, 0, 1.5f);
+                        IM_COL32(95, 95, 108, 175), 12.0f, 0, 1.35f);
 
-            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 16.0f);
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 8.0f);
             ImGui::PushFont(s.fonts.bold);
             const char* drop_txt = s.tr("Trascina qui la tua app .IPA", "Drop your .IPA file here");
             float tw = ImGui::CalcTextSize(drop_txt).x;
@@ -217,8 +257,8 @@ void render_studio_page(AppState& s, float /*time_sec*/) {
 
             ImGui::PushFont(s.fonts.small_text);
             ImGui::PushStyleColor(ImGuiCol_Text, colors::kVecMuted);
-            const char* sub = s.tr("Supporta anche drag-and-drop di .p12, .mobilecert, .dylib, .deb",
-                                   "Also supports drag-and-drop for .p12, .mobilecert, .dylib, .deb");
+            const char* sub = s.tr("Supporta drag-and-drop di .ipa, .tipa, .p12, .mobilecert, .dylib, .deb",
+                                   "Supports drag-and-drop for .ipa, .tipa, .p12, .mobilecert, .dylib, .deb");
             float sw = ImGui::CalcTextSize(sub).x;
             ImGui::SetCursorPosX(std::max(24.0f, (ImGui::GetWindowWidth() - sw) * 0.5f));
             ImGui::TextUnformatted(sub);
@@ -226,17 +266,26 @@ void render_studio_page(AppState& s, float /*time_sec*/) {
             ImGui::PopFont();
 
             ImGui::Spacing();
-            ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 186.0f) * 0.5f);
-            if (glass_button(s.tr("Sfoglia file .IPA...", "Browse .IPA File..."), ImVec2(186, 36))) {
-                std::string p = open_file_dialog("Select IPA", {{"iOS IPA Archive", "ipa"}});
+            float btns_w = 176.0f + 10.0f + 158.0f;
+            ImGui::SetCursorPosX(std::max(16.0f, (ImGui::GetWindowWidth() - btns_w) * 0.5f));
+            if (glass_button(s.tr("Sfoglia file .IPA...", "Browse .IPA File..."), ImVec2(176, 34))) {
+                std::string p = open_file_dialog("Select IPA", {{"iOS IPA Archive", "ipa,tipa"}});
                 if (!p.empty()) load_ipa_file(s, p);
+            }
+            ImGui::SameLine(0, 10.0f);
+            if (glass_button(s.downloading_ipa.load() ? "Download..." : s.tr("Scarica da URL", "Download URL"), ImVec2(158, 34))) {
+                s.show_url_download_modal = true;
+            }
+            if (s.downloading_ipa.load()) {
+                ImGui::Spacing();
+                aurora_progress_bar(s.download_progress.load(), ImVec2(-1, 10.0f));
             }
         } else {
             // Loaded IPA Header with decoded CgBI App Icon!
             if (s.tex_ipa_icon.valid()) {
-                draw_rounded_image(s.tex_ipa_icon, ImVec2(82, 82), 18.0f);
+                draw_rounded_image(s.tex_ipa_icon, ImVec2(76, 76), 16.0f);
             } else {
-                draw_rounded_image(s.tex_logo, ImVec2(82, 82), 18.0f);
+                draw_rounded_image(s.tex_logo, ImVec2(76, 76), 16.0f);
             }
             ImGui::SameLine(0, 16.0f);
             ImGui::BeginGroup();
@@ -257,12 +306,16 @@ void render_studio_page(AppState& s, float /*time_sec*/) {
             ImGui::PopStyleColor();
 
             ImGui::Spacing();
-            if (glass_button(s.tr("Cambia IPA", "Change IPA"), ImVec2(120, 30))) {
-                std::string p = open_file_dialog("Select IPA", {{"iOS IPA Archive", "ipa"}});
+            if (glass_button(s.tr("Cambia IPA", "Change IPA"), ImVec2(108, 28))) {
+                std::string p = open_file_dialog("Select IPA", {{"iOS IPA Archive", "ipa,tipa"}});
                 if (!p.empty()) load_ipa_file(s, p);
             }
             ImGui::SameLine();
-            if (glass_button(s.tr("Rimuovi", "Clear"), ImVec2(88, 30))) {
+            if (glass_button(s.tr("Ispeziona IPA", "Inspect IPA"), ImVec2(116, 28))) {
+                s.show_ipa_inspector = true;
+            }
+            ImGui::SameLine();
+            if (glass_button(s.tr("Rimuovi", "Clear"), ImVec2(82, 28))) {
                 s.has_ipa = false;
                 destroy_texture(s.tex_ipa_icon);
             }
@@ -273,34 +326,39 @@ void render_studio_page(AppState& s, float /*time_sec*/) {
         ImGui::Spacing();
 
         // Sideloadly++ Power Options Card
-        begin_glass_card("##patch_opts", ImVec2(left_w, std::max(260.0f, avail_h - 180.0f)));
+        begin_glass_card("##patch_opts", ImVec2(left_w, std::max(260.0f, avail_h - 154.0f)));
         ImGui::PushFont(s.fonts.bold);
         ImGui::TextUnformatted(s.tr("Opzioni Avanzate (Sideloadly++ Engine)", "Advanced Options (Sideloadly++ Engine)"));
         ImGui::PopFont();
         ImGui::Separator();
-        ImGui::Spacing();
 
-        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(6, 3));
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(6, 2));
         if (ImGui::BeginTable("##meta_grid", 2, ImGuiTableFlags_SizingStretchSame)) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             ImGui::TextColored(colors::kVecMuted, "%s", s.tr("Nome App", "App Name"));
-            ImGui::SetNextItemWidth(-1.0f);
-            ImGui::InputText("##cname", s.custom_name, sizeof(s.custom_name));
-
             ImGui::TableNextColumn();
             ImGui::TextColored(colors::kVecMuted, "%s", s.tr("Bundle Identifier", "Bundle Identifier"));
+
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::InputText("##cname", s.custom_name, sizeof(s.custom_name));
+            ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-1.0f);
             ImGui::InputText("##cbid", s.custom_bundle_id, sizeof(s.custom_bundle_id));
 
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             ImGui::TextColored(colors::kVecMuted, "%s", s.tr("Versione", "Version"));
-            ImGui::SetNextItemWidth(-1.0f);
-            ImGui::InputText("##cver", s.custom_version, sizeof(s.custom_version));
-
             ImGui::TableNextColumn();
             ImGui::TextColored(colors::kVecMuted, "%s", s.tr("iOS Minimo", "Min iOS Version"));
+
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::InputText("##cver", s.custom_version, sizeof(s.custom_version));
+            ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-1.0f);
             ImGui::InputText("##cmin", s.custom_min_ios, sizeof(s.custom_min_ios));
             ImGui::EndTable();
@@ -308,11 +366,51 @@ void render_studio_page(AppState& s, float /*time_sec*/) {
         ImGui::PopStyleVar();
 
         ImGui::Spacing();
-        toggle_switch(s.tr("Abilita File Sharing (App File / iTunes)", "Enable File Sharing (Files App)"), &s.enable_file_sharing);
-        toggle_switch(s.tr("Rimuovi restrizione dispositivi (UISupportedDevices)", "Remove UISupportedDevices check"), &s.remove_supported_devices);
-        toggle_switch(s.tr("Rimuovi PlugIns / Estensioni (risparmia App ID gratis)", "Remove PlugIns / Extensions (saves free App IDs)"), &s.remove_plugins);
-        toggle_switch(s.tr("Rimuovi Watch App companion", "Remove Apple Watch App"), &s.remove_watch_app);
-        toggle_switch(s.tr("Abilita JIT / Debug (get-task-allow)", "Enable JIT / Debug (get-task-allow)"), &s.enable_jit);
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(4, 1));
+        if (ImGui::BeginTable("##toggles_grid", 2, ImGuiTableFlags_SizingStretchSame)) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            toggle_switch(s.tr("Clona App (2x)", "Clone App (2x)"), &s.clone_app);
+            ImGui::TableNextColumn();
+            toggle_switch(s.tr("Abilita File Sharing", "Enable File Sharing"), &s.enable_file_sharing);
+
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            toggle_switch(s.tr("Abbassa iOS Min (14.0)", "Strip Min iOS (14.0)"), &s.strip_min_ios);
+            ImGui::TableNextColumn();
+            toggle_switch(s.tr("Rimuovi URL Schemes", "Remove URL Schemes"), &s.remove_url_schemes);
+
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            toggle_switch(s.tr("Supporto iPad Full", "Universal iPad Full"), &s.force_ipad_fullscreen);
+            ImGui::TableNextColumn();
+            toggle_switch(s.tr("Rimuovi Watch App", "Remove Watch App"), &s.remove_watch_app);
+
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            toggle_switch(s.tr("Rimuovi PlugIns", "Remove PlugIns"), &s.remove_plugins);
+            ImGui::TableNextColumn();
+            toggle_switch(s.tr("Abilita JIT / Debug", "Enable JIT / Debug"), &s.enable_jit);
+
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            toggle_switch(s.tr("Rimuovi UISupportedDev", "Strip UISupportedDev"), &s.remove_supported_devices);
+            ImGui::TableNextColumn();
+            toggle_switch(s.tr("Documenti In-Place", "Docs In-Place"), &s.enable_docs_in_place);
+            ImGui::EndTable();
+        }
+        ImGui::PopStyleVar();
+
+        ImGui::Spacing();
+        ImGui::TextColored(colors::kVecMuted, "%s",
+                           s.tr("Compressione ZIP (0 = Istantanea / 6 = Bilanciata / 9 = Max)",
+                                "ZIP Compression (0 = Ultra-Fast Store / 6 = Balanced / 9 = Max)"));
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::SliderInt("##zip_comp", &s.compression_level, 0, 9,
+                             s.compression_level == 0 ? "0 (Ultra-Fast Store)" : "%d")) {
+            s.engine.vault().default_compression = s.compression_level;
+            s.engine.vault().save();
+        }
 
         ImGui::Spacing();
         ImGui::Separator();
@@ -321,12 +419,12 @@ void render_studio_page(AppState& s, float /*time_sec*/) {
         ImGui::PushFont(s.fonts.bold);
         ImGui::TextUnformatted(s.tr("Tweak Injection (.dylib / .framework / .deb)", "Tweak Injection (.dylib / .framework / .deb)"));
         ImGui::PopFont();
-        if (glass_button(s.tr("+ Aggiungi Tweak", "+ Add Tweak"), ImVec2(156, 30))) {
+        if (glass_button(s.tr("+ Aggiungi Tweak", "+ Add Tweak"), ImVec2(156, 28))) {
             std::string tp = open_file_dialog("Select Tweak", {{"iOS Tweaks", "dylib,deb"}});
             if (!tp.empty()) s.tweaks.push_back(tp);
         }
         ImGui::SameLine();
-        if (glass_button(s.tr("Icona Custom (.png)", "Custom Icon (.png)"), ImVec2(156, 30))) {
+        if (glass_button(s.tr("Icona Custom (.png)", "Custom Icon (.png)"), ImVec2(156, 28))) {
             std::string ip = open_file_dialog("Select PNG Icon", {{"PNG Image", "png"}});
             if (!ip.empty()) s.custom_icon_path = ip;
         }
@@ -362,7 +460,7 @@ void render_studio_page(AppState& s, float /*time_sec*/) {
     // RIGHT COLUMN: Target + Signing Mode + CTA + Live Console
     ImGui::BeginGroup();
     {
-        begin_glass_card("##sign_panel", ImVec2(right_w, 392.0f), true);
+        begin_glass_card("##sign_panel", ImVec2(right_w, 408.0f), true);
         ImGui::PushFont(s.fonts.bold);
         ImGui::TextUnformatted(s.tr("Destinazione & Firma", "Target & Signing"));
         ImGui::PopFont();
@@ -430,7 +528,11 @@ void render_studio_page(AppState& s, float /*time_sec*/) {
                     for (int i = 0; i < static_cast<int>(certs.size()); ++i) {
                         bool sel = (i == s.selected_cert_idx);
                         std::string item = certs[i].label + "  •  " + std::to_string(certs[i].days_remaining()) + "d";
-                        if (ImGui::Selectable(item.c_str(), sel)) s.selected_cert_idx = i;
+                        if (ImGui::Selectable(item.c_str(), sel)) {
+                            s.selected_cert_idx = i;
+                            s.engine.vault().active_cert_id = certs[i].id;
+                            s.engine.vault().save();
+                        }
                     }
                     ImGui::EndCombo();
                 }
@@ -444,7 +546,7 @@ void render_studio_page(AppState& s, float /*time_sec*/) {
                     status_badge("OCSP: REVOCATO", IM_COL32(251, 113, 133, 55), colors::kRose);
                 } else {
                     status_badge(cur.profile.provisions_all_devices ? "ENTERPRISE" : "PAID AD-HOC / KRAVASIGN",
-                                 colors::kVioletSoft, colors::kCyan);
+                                 colors::kVioletSoft, colors::kTextPrimary);
                 }
             }
         }
@@ -462,7 +564,7 @@ void render_studio_page(AppState& s, float /*time_sec*/) {
         ImGui::Spacing();
 
         // Live Pipeline Progress & Console Card
-        begin_glass_card("##console_card", ImVec2(right_w, std::max(140.0f, avail_h - 406.0f)));
+        begin_glass_card("##console_card", ImVec2(right_w, std::max(140.0f, avail_h - 422.0f)));
         std::string stage_copy;
         std::vector<LogEntry> logs_copy;
         {
@@ -483,7 +585,7 @@ void render_studio_page(AppState& s, float /*time_sec*/) {
             if (entry.level == LogLevel::Success) col = colors::kVecEmerald;
             else if (entry.level == LogLevel::Warning) col = colors::kVecAmber;
             else if (entry.level == LogLevel::Error) col = colors::kVecRose;
-            else if (entry.level == LogLevel::Info) col = ImVec4(0.82f, 0.87f, 0.98f, 1.0f);
+            else if (entry.level == LogLevel::Info) col = ImVec4(0.88f, 0.88f, 0.91f, 1.0f);
             ImGui::TextColored(col, "%s", entry.message.c_str());
         }
         if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) ImGui::SetScrollHereY(1.0f);
@@ -528,6 +630,9 @@ void render_vault_page(AppState& s) {
                 s.vault_feedback = "Importato: " + out.label + " (Team " + out.team_id + ")";
                 s.vault_feedback_err = false;
                 s.use_paid_cert = true;
+                s.engine.vault().active_cert_id = out.id;
+                s.engine.vault().save();
+                s.selected_cert_idx = static_cast<int>(s.engine.vault().certificates().size()) - 1;
             } else {
                 s.vault_feedback = err;
                 s.vault_feedback_err = true;
@@ -566,6 +671,9 @@ void render_vault_page(AppState& s) {
             s.vault_feedback = "Aggiunto: " + out.label + " (" + std::to_string(out.days_remaining()) + "g)";
             s.vault_feedback_err = false;
             s.use_paid_cert = true;
+            s.engine.vault().active_cert_id = out.id;
+            s.engine.vault().save();
+            s.selected_cert_idx = static_cast<int>(s.engine.vault().certificates().size()) - 1;
         } else {
             s.vault_feedback = err;
             s.vault_feedback_err = true;
@@ -589,14 +697,21 @@ void render_vault_page(AppState& s) {
         ImGui::PopStyleColor();
     } else {
         std::string remove_id;
-        for (const auto& c : certs) {
+        for (int idx = 0; idx < static_cast<int>(certs.size()); ++idx) {
+            const auto& c = certs[idx];
+            bool is_active = (s.engine.vault().active_cert_id == c.id) ||
+                             (s.engine.vault().active_cert_id.empty() && idx == s.selected_cert_idx);
             ImGui::PushID(c.id.c_str());
-            begin_glass_card("##citem", ImVec2(-1, 114.0f));
+            begin_glass_card("##citem", ImVec2(-1, 134.0f), is_active);
             ImGui::PushFont(s.fonts.bold);
             ImGui::TextUnformatted(c.label.c_str());
             ImGui::PopFont();
             ImGui::SameLine();
-            status_badge(c.profile.provisions_all_devices ? "ENTERPRISE" : "PAID CERT", colors::kVioletSoft, colors::kCyan);
+            if (is_active) {
+                status_badge("ATTIVO", IM_COL32(236, 236, 240, 235), IM_COL32(10, 10, 12, 255));
+                ImGui::SameLine();
+            }
+            status_badge(c.profile.provisions_all_devices ? "ENTERPRISE" : "PAID CERT", colors::kVioletSoft, colors::kTextPrimary);
             ImGui::SameLine();
             if (c.ocsp_status == OcspStatus::Good) status_badge("OCSP GOOD", IM_COL32(34, 211, 153, 50), colors::kEmerald);
             else if (c.ocsp_status == OcspStatus::Revoked) status_badge("REVOKED", IM_COL32(251, 113, 133, 60), colors::kRose);
@@ -607,9 +722,23 @@ void render_vault_page(AppState& s) {
             ImGui::PopStyleColor();
 
             float life = std::clamp(static_cast<float>(c.days_remaining()) / 365.0f, 0.0f, 1.0f);
-            aurora_progress_bar(life, ImVec2(ImGui::GetContentRegionAvail().x - 210.0f, 12.0f));
+            aurora_progress_bar(life, ImVec2(-1.0f, 8.0f));
+            ImGui::Spacing();
+            if (!is_active) {
+                if (glass_button(s.tr("Attiva", "Set Active"), ImVec2(82, 26))) {
+                    s.selected_cert_idx = idx;
+                    s.use_paid_cert = true;
+                    s.engine.vault().active_cert_id = c.id;
+                    s.engine.vault().save();
+                    s.set_toast(std::string(s.tr("Certificato attivo: ", "Active certificate: ")) + c.label);
+                }
+                ImGui::SameLine();
+            }
+            if (glass_button(s.tr("Dettagli", "Inspect"), ImVec2(84, 26))) {
+                s.inspect_cert_idx = idx;
+            }
             ImGui::SameLine();
-            if (glass_button(s.tr("Verifica OCSP", "Check OCSP"), ImVec2(115, 26))) {
+            if (glass_button(s.tr("Verifica OCSP", "Check OCSP"), ImVec2(114, 26))) {
                 std::string cid = c.id;
                 s.workers.emplace_back([&s, cid]() {
                     auto st = s.engine.vault().refresh_ocsp_status(cid);
@@ -619,14 +748,18 @@ void render_vault_page(AppState& s) {
                 });
             }
             ImGui::SameLine();
-            if (glass_button(s.tr("Elimina", "Delete"), ImVec2(78, 26))) {
+            if (glass_button(s.tr("Elimina", "Delete"), ImVec2(76, 26))) {
                 remove_id = c.id;
             }
             end_glass_card();
             ImGui::Spacing();
             ImGui::PopID();
         }
-        if (!remove_id.empty()) s.engine.vault().remove_certificate(remove_id);
+        if (!remove_id.empty()) {
+            if (s.engine.vault().active_cert_id == remove_id) s.engine.vault().active_cert_id.clear();
+            s.engine.vault().remove_certificate(remove_id);
+            s.inspect_cert_idx = -1;
+        }
     }
     end_glass_card();
 
@@ -1048,7 +1181,7 @@ void render_credits_page(AppState& s, float time_sec) {
     const char* role = s.tr("Creatore & Sviluppatore di Sidelio", "Creator & Lead Developer of Sidelio");
     float rw = ImGui::CalcTextSize(role).x + 22.0f;
     ImGui::SetCursorPosX((card_w - rw) * 0.5f);
-    status_badge(role, colors::kVioletSoft, colors::kCyan);
+    status_badge(role, colors::kVioletSoft, colors::kTextPrimary);
 
     ImGui::Spacing();
     ImGui::Spacing();
@@ -1056,18 +1189,18 @@ void render_credits_page(AppState& s, float time_sec) {
     // Brief project description
     ImGui::SetCursorPosX(42.0f);
     ImGui::PushTextWrapPos(card_w - 42.0f);
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.84f, 0.88f, 0.97f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.86f, 0.86f, 0.89f, 1.0f));
     ImGui::TextWrapped("%s", s.tr(
         "Sidelio è una suite rivoluzionaria per il sideloading iOS scritta interamente in C++20 nativo ad alte prestazioni. "
-        "Nato per offrire velocità estrema, un design moderno e libertà completa su Windows, Linux, macOS e direttamente On-Device su iOS, "
+        "Nato per offrire velocità estrema, un design clean nero e grigio e libertà completa su Windows, Linux, macOS e direttamente On-Device su iOS, "
         "Sidelio integra firma Mach-O nativa, supporto per Apple ID gratuiti (GrandSlam SRP-6a + Anisette v3), "
         "certificati a pagamento come KravaSign (.p12 + .mobileprovision / .mobilecert) con verifica OCSP live, "
-        "tweak injection (.dylib / .deb) e l'esclusivo motore Tri-Core On-Device.",
+        "tweak injection (.dylib / .deb), clone app e l'esclusivo motore Tri-Core On-Device.",
         "Sidelio is a revolutionary next-generation iOS sideloading suite written entirely in native high-performance C++20. "
-        "Engineered for blazing speed, refined aesthetics, and total freedom across Windows, Linux, macOS, and On-Device iOS, "
+        "Engineered for blazing speed, clean black & grey aesthetics, and total freedom across Windows, Linux, macOS, and On-Device iOS, "
         "Sidelio features native Mach-O signing, Free Apple ID support (GrandSlam SRP-6a + Anisette v3), "
         "paid certificate support such as KravaSign (.p12 + .mobileprovision / .mobilecert) with live OCSP checks, "
-        "tweak injection (.dylib / .deb), and the Tri-Core On-Device Engine."));
+        "tweak injection (.dylib / .deb), app cloning, and the Tri-Core On-Device Engine."));
     ImGui::PopStyleColor();
     ImGui::PopTextWrapPos();
 
@@ -1081,7 +1214,7 @@ void render_credits_page(AppState& s, float time_sec) {
     ImGui::SetCursorPosX(std::max(24.0f, (card_w - total_chips_w) * 0.5f));
     for (int i = 0; i < 6; ++i) {
         if (i > 0) ImGui::SameLine(0, 8.0f);
-        status_badge(chips[i], IM_COL32(28, 36, 64, 220), colors::kTextPrimary);
+        status_badge(chips[i], IM_COL32(34, 34, 40, 235), colors::kTextPrimary);
     }
 
     ImGui::Spacing();
@@ -1098,10 +1231,11 @@ void render_credits_page(AppState& s, float time_sec) {
 
     ImGui::Spacing();
     ImGui::PushFont(s.fonts.small_text);
-    const char* oss = "Sidelio v1.0.0  •  Powered by OpenSSL 3, Dear ImGui, GLFW, miniz, cpp-httplib, nlohmann/json & stb";
-    float osw = ImGui::CalcTextSize(oss).x;
+    std::string oss_str = std::string("Sidelio v") + kVersion +
+                          "  •  Stealth Carbon Edition  •  OpenSSL 3, Dear ImGui, GLFW, miniz, cpp-httplib & stb";
+    float osw = ImGui::CalcTextSize(oss_str.c_str()).x;
     ImGui::SetCursorPosX(std::max(16.0f, (card_w - osw) * 0.5f));
-    ImGui::TextColored(colors::kVecMuted, "%s", oss);
+    ImGui::TextColored(colors::kVecMuted, "%s", oss_str.c_str());
     ImGui::PopFont();
 
     end_glass_card();
@@ -1114,17 +1248,28 @@ void init_app_ui(AppState& s) {
     s.tex_crepuscolo = create_texture_from_encoded(assets::kCrepuscoloAvatar, assets::kCrepuscoloAvatarSize);
 
     s.italian = (s.engine.vault().language != "en");
+    s.compression_level = std::clamp(s.engine.vault().default_compression, 0, 9);
     copy_str(s.anisette_url, sizeof(s.anisette_url), s.engine.vault().anisette_server);
     copy_str(s.relay_remote_url, sizeof(s.relay_remote_url), s.engine.vault().relay_server_url);
 
     if (!s.engine.vault().accounts().empty()) {
         copy_str(s.apple_id, sizeof(s.apple_id), s.engine.vault().accounts().front().apple_id);
     }
-    if (!s.engine.vault().certificates().empty()) {
+    const auto& certs = s.engine.vault().certificates();
+    if (!certs.empty()) {
         s.use_paid_cert = true;
+        s.selected_cert_idx = 0;
+        if (!s.engine.vault().active_cert_id.empty()) {
+            for (int i = 0; i < static_cast<int>(certs.size()); ++i) {
+                if (certs[i].id == s.engine.vault().active_cert_id) {
+                    s.selected_cert_idx = i;
+                    break;
+                }
+            }
+        }
     }
 
-    s.push_log(LogLevel::Info, std::string("Sidelio v") + kVersion + " ready — Native C++20 Engine by " + kDeveloperName);
+    s.push_log(LogLevel::Info, std::string("Sidelio v") + kVersion + " ready — Stealth Carbon C++20 Engine by " + kDeveloperName);
     trigger_device_scan(s);
 }
 
@@ -1143,7 +1288,7 @@ void shutdown_app_ui(AppState& s) {
 
 void handle_dropped_file(AppState& s, const std::string& path) {
     std::string ext = lower_ext(path);
-    if (ext == ".ipa") {
+    if (ext == ".ipa" || ext == ".tipa") {
         load_ipa_file(s, path);
         s.active_page = Page::Studio;
     } else if (ext == ".p12" || ext == ".pfx") {
@@ -1159,6 +1304,9 @@ void handle_dropped_file(AppState& s, const std::string& path) {
         std::string err;
         if (s.engine.vault().import_cert_zip_bundle(path, s.import_p12_pass, out, &err)) {
             s.use_paid_cert = true;
+            s.engine.vault().active_cert_id = out.id;
+            s.engine.vault().save();
+            s.selected_cert_idx = static_cast<int>(s.engine.vault().certificates().size()) - 1;
             s.active_page = Page::Vault;
             s.set_toast("Certificato ZIP importato: " + out.label);
         } else {
@@ -1198,9 +1346,9 @@ void render_app_ui(AppState& s, float dt, float time_sec) {
 
     constexpr float kSidebarW = 240.0f;
 
-    // =================== FLOATING GLASS SIDEBAR ===================
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.047f, 0.059f, 0.106f, 0.92f));
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.240f, 0.300f, 0.480f, 0.35f));
+    // =================== CLEAN CARBON SIDEBAR ===================
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.047f, 0.047f, 0.055f, 0.98f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.200f, 0.200f, 0.230f, 0.65f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14, 18));
     ImGui::BeginChild("##Sidebar", ImVec2(kSidebarW, vp->Size.y), ImGuiChildFlags_Borders);
@@ -1213,7 +1361,7 @@ void render_app_ui(AppState& s, float dt, float time_sec) {
     ImGui::TextUnformatted("Sidelio");
     ImGui::PopFont();
     ImGui::PushFont(s.fonts.small_text);
-    ImGui::TextColored(colors::kVecCyan, "v%s  •  by %s", kVersion, kDeveloperName);
+    ImGui::TextColored(colors::kVecMuted, "v%s  •  by %s", kVersion, kDeveloperName);
     ImGui::PopFont();
     ImGui::EndGroup();
 
@@ -1305,12 +1453,152 @@ void render_app_ui(AppState& s, float dt, float time_sec) {
             float h = 42.0f;
             ImVec2 pos(vp->Size.x - w - 24.0f, vp->Size.y - h - 20.0f);
             ImDrawList* dl = ImGui::GetForegroundDrawList();
-            dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), IM_COL32(18, 22, 40, 245), 12.0f);
+            dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), IM_COL32(20, 20, 24, 248), 10.0f);
             dl->AddRect(pos, ImVec2(pos.x + w, pos.y + h),
-                        s.toast_is_error ? colors::kRose : colors::kCyan, 12.0f, 0, 1.5f);
+                        s.toast_is_error ? colors::kRose : colors::kCardBorderGlow, 10.0f, 0, 1.35f);
             dl->AddText(ImVec2(pos.x + 18.0f, pos.y + (h - tsz.y) * 0.5f),
                         s.toast_is_error ? colors::kRose : colors::kTextPrimary, s.toast_msg.c_str());
         }
+    }
+
+    // =================== DIRECT IPA URL DOWNLOAD MODAL ===================
+    if (s.show_url_download_modal) {
+        ImGui::OpenPopup("Download IPA URL");
+        s.show_url_download_modal = false;
+    }
+    if (ImGui::BeginPopupModal("Download IPA URL", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted(s.tr("Inserisci il link diretto a un file .ipa o .tipa:", "Enter a direct .ipa or .tipa download URL:"));
+        ImGui::Spacing();
+        ImGui::SetNextItemWidth(440.0f);
+        ImGui::InputTextWithHint("##ipa_url_in", "https://example.com/MyApp.ipa", s.ipa_url_input, sizeof(s.ipa_url_input));
+        ImGui::Spacing();
+        if (aurora_button(s.tr("Scarica e Carica", "Download & Load"), ImVec2(170, 34), s.ipa_url_input[0] != '\0')) {
+            start_ipa_url_download(s, s.ipa_url_input);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (glass_button(s.tr("Annulla", "Cancel"), ImVec2(110, 34))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    // =================== DEEP IPA INSPECTOR MODAL ===================
+    if (s.show_ipa_inspector && s.has_ipa) {
+        ImGui::OpenPopup("Deep IPA Inspector");
+        s.show_ipa_inspector = false;
+    }
+    if (ImGui::BeginPopupModal("Deep IPA Inspector", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::PushFont(s.fonts.bold);
+        ImGui::Text("%s  (%s)", s.ipa.display_name.c_str(), s.ipa.app_dir_name.c_str());
+        ImGui::PopFont();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        ImGui::PushFont(s.fonts.mono);
+        ImGui::Text("Bundle ID   : %s", s.ipa.bundle_id.c_str());
+        ImGui::Text("Version     : %s (Build %s)", s.ipa.version.c_str(), s.ipa.build_number.c_str());
+        ImGui::Text("Executable  : %s", s.ipa.executable.c_str());
+        ImGui::Text("Min iOS     : %s", s.ipa.min_ios_version.empty() ? "N/A" : s.ipa.min_ios_version.c_str());
+        ImGui::Text("Archive Size: %s", format_size(s.ipa.file_size_bytes).c_str());
+        ImGui::Text("File Sharing: %s  |  Watch App: %s",
+                    s.ipa.file_sharing_enabled ? "YES" : "NO",
+                    s.ipa.has_watch_app ? "YES" : "NO");
+        ImGui::PopFont();
+
+        ImGui::Spacing();
+        ImGui::BeginChild("##ipa_inspect_scroll", ImVec2(520.0f, 220.0f), ImGuiChildFlags_Borders);
+        ImGui::PushFont(s.fonts.bold);
+        ImGui::Text("Frameworks (%zu)", s.ipa.frameworks.size());
+        ImGui::PopFont();
+        for (const auto& fw : s.ipa.frameworks) ImGui::TextColored(colors::kVecMuted, "  • %s", fw.c_str());
+        ImGui::Spacing();
+        ImGui::PushFont(s.fonts.bold);
+        ImGui::Text("PlugIns / Extensions (%zu)", s.ipa.plugins.size());
+        ImGui::PopFont();
+        for (const auto& pl : s.ipa.plugins) ImGui::TextColored(colors::kVecMuted, "  • %s", pl.c_str());
+        if (!s.ipa.supported_devices.empty()) {
+            ImGui::Spacing();
+            ImGui::PushFont(s.fonts.bold);
+            ImGui::Text("UISupportedDevices (%zu)", s.ipa.supported_devices.size());
+            ImGui::PopFont();
+            for (const auto& sd : s.ipa.supported_devices) ImGui::TextColored(colors::kVecMuted, "  • %s", sd.c_str());
+        }
+        ImGui::EndChild();
+
+        ImGui::Spacing();
+        if (aurora_button(s.tr("Chiudi", "Close"), ImVec2(120, 34))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    // =================== CERTIFICATE INSPECTOR MODAL ===================
+    if (s.inspect_cert_idx >= 0) {
+        const auto& certs = s.engine.vault().certificates();
+        if (s.inspect_cert_idx < static_cast<int>(certs.size())) {
+            if (!ImGui::IsPopupOpen("Certificate Inspector")) {
+                ImGui::OpenPopup("Certificate Inspector");
+            }
+        } else {
+            s.inspect_cert_idx = -1;
+        }
+    }
+    if (ImGui::BeginPopupModal("Certificate Inspector", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const auto& certs = s.engine.vault().certificates();
+        if (s.inspect_cert_idx >= 0 && s.inspect_cert_idx < static_cast<int>(certs.size())) {
+            const auto& c = certs[s.inspect_cert_idx];
+            ImGui::PushFont(s.fonts.bold);
+            ImGui::TextUnformatted(c.label.c_str());
+            ImGui::PopFont();
+            ImGui::Separator();
+            ImGui::Spacing();
+
+            ImGui::PushFont(s.fonts.mono);
+            ImGui::Text("Common Name : %s", c.common_name.c_str());
+            ImGui::Text("Organization: %s", c.organization.empty() ? "-" : c.organization.c_str());
+            ImGui::Text("Team ID     : %s", c.team_id.c_str());
+            ImGui::Text("Serial      : %s", c.serial_hex.c_str());
+            ImGui::Text("SHA-1       : %s", c.sha1_fingerprint.c_str());
+            ImGui::Text("App ID      : %s", c.profile.application_identifier.c_str());
+            ImGui::Text("Days Left   : %d", c.days_remaining());
+            ImGui::Text("Devices     : %s",
+                        c.profile.provisions_all_devices
+                            ? "ALL (Enterprise)"
+                            : (std::to_string(c.profile.provisioned_devices.size()) + " UDID(s)").c_str());
+            ImGui::PopFont();
+
+            if (!c.profile.provisioned_devices.empty() || !c.profile.entitlements_xml.empty()) {
+                ImGui::Spacing();
+                ImGui::BeginChild("##cert_detail_scroll", ImVec2(560.0f, 200.0f), ImGuiChildFlags_Borders);
+                if (!c.profile.provisioned_devices.empty()) {
+                    ImGui::PushFont(s.fonts.bold);
+                    ImGui::TextUnformatted("Provisioned UDIDs:");
+                    ImGui::PopFont();
+                    ImGui::PushFont(s.fonts.mono);
+                    for (const auto& u : c.profile.provisioned_devices) {
+                        ImGui::TextColored(colors::kVecMuted, "  %s", u.c_str());
+                    }
+                    ImGui::PopFont();
+                    ImGui::Spacing();
+                }
+                if (!c.profile.entitlements_xml.empty()) {
+                    ImGui::PushFont(s.fonts.bold);
+                    ImGui::TextUnformatted("Entitlements XML:");
+                    ImGui::PopFont();
+                    ImGui::PushFont(s.fonts.mono);
+                    ImGui::TextUnformatted(c.profile.entitlements_xml.c_str());
+                    ImGui::PopFont();
+                }
+                ImGui::EndChild();
+            }
+        }
+        ImGui::Spacing();
+        if (aurora_button(s.tr("Chiudi", "Close"), ImVec2(120, 34))) {
+            s.inspect_cert_idx = -1;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
     }
 
     // =================== APPLE 2FA MODAL POPUP ===================

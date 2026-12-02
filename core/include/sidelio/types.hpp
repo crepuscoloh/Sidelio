@@ -9,7 +9,7 @@
 
 namespace sidelio {
 
-inline constexpr const char* kVersion = "1.0.0";
+inline constexpr const char* kVersion = "1.1.0";
 inline constexpr const char* kAppName = "Sidelio";
 inline constexpr const char* kDeveloperName = "crepuscolo";
 inline constexpr const char* kRepoUrl = "https://github.com/crepuscoloh/Sidelio";
@@ -168,7 +168,11 @@ struct PatchOptions {
     bool remove_watch_app = true;
     bool enable_jit_entitlement = false;    // get-task-allow
     bool force_unique_bundle_id = false;    // Appends team suffix for free Apple IDs
-    int compression_level = 6;              // 0..9
+    bool clone_app = false;                 // Side-by-side duplicate install (unique bundle suffix + display suffix)
+    bool remove_url_schemes = false;        // Strip CFBundleURLTypes to avoid clone conflicts
+    bool strip_min_ios = false;             // Lower MinimumOSVersion to 14.0 for older iOS
+    bool force_ipad_fullscreen = false;     // Support iPhone + iPad & flexible multitasking
+    int compression_level = 6;              // 0 = Fast Store (3-5x faster on iOS), 6 = Balanced, 9 = Max
 };
 
 enum class InstallMethod {

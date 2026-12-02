@@ -17,9 +17,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>1.1.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>MinimumOSVersion</key>
@@ -86,13 +86,17 @@
     <array>
         <dict>
             <key>CFBundleTypeName</key>
-            <string>iOS Application Archive (IPA)</string>
+            <string>iOS Application Archive (IPA / TIPA)</string>
             <key>LSHandlerRank</key>
             <string>Alternate</string>
             <key>LSItemContentTypes</key>
             <array>
                 <string>com.apple.itunes.ipa</string>
+                <string>com.crepuscolo.sidelio.ipa</string>
+                <string>public.zip-archive</string>
+                <string>public.archive</string>
                 <string>public.data</string>
+                <string>public.item</string>
             </array>
         </dict>
         <dict>
@@ -105,6 +109,7 @@
                 <string>com.rsa.pkcs-12</string>
                 <string>com.apple.mobileprovision</string>
                 <string>com.crepuscolo.sidelio.mobilecert</string>
+                <string>com.crepuscolo.sidelio.tweak</string>
             </array>
         </dict>
     </array>
@@ -112,9 +117,28 @@
     <array>
         <dict>
             <key>UTTypeIdentifier</key>
+            <string>com.crepuscolo.sidelio.ipa</string>
+            <key>UTTypeDescription</key>
+            <string>iOS Application Archive</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+                <string>public.archive</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>ipa</string>
+                    <string>tipa</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
             <string>com.crepuscolo.sidelio.mobilecert</string>
             <key>UTTypeDescription</key>
-            <string>iOS Provisioning Profile (.mobilecert)</string>
+            <string>iOS Provisioning Profile &amp; Pairing File</string>
             <key>UTTypeConformsTo</key>
             <array>
                 <string>public.data</string>
@@ -126,6 +150,24 @@
                     <string>mobilecert</string>
                     <string>mobileprovision</string>
                     <string>mobiledevicepairing</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.crepuscolo.sidelio.tweak</string>
+            <key>UTTypeDescription</key>
+            <string>iOS Tweak Binary (.dylib / .deb)</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>dylib</string>
+                    <string>deb</string>
                 </array>
             </dict>
         </dict>

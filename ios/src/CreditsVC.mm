@@ -8,7 +8,7 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"Crediti";
-    [SidelioTheme applyAuroraBackdropToView:self.view];
+    [SidelioTheme applyCleanBackdropToView:self.view];
 
     UIScrollView *scroll = [[UIScrollView alloc] init];
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
@@ -20,8 +20,8 @@
         [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
     ]];
 
-    UIView *card = [SidelioTheme makeGlassCard];
-    card.layer.borderColor = [[SidelioTheme violet] colorWithAlphaComponent:0.75].CGColor;
+    UIView *card = [SidelioTheme makeCard];
+    card.layer.borderColor = [SidelioTheme borderHighlight].CGColor;
     [scroll addSubview:card];
     [NSLayoutConstraint activateConstraints:@[
         [card.topAnchor constraintEqualToAnchor:scroll.topAnchor constant:24],
@@ -43,15 +43,15 @@
         [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-20],
     ]];
 
-    // Aurora-ringed circular avatar for crepuscolo using the exact attached crepuscolo.png!
+    // Clean brushed platinum circular frame for crepuscolo.png
     UIView *halo = [[UIView alloc] init];
     halo.translatesAutoresizingMaskIntoConstraints = NO;
     halo.layer.cornerRadius = 72;
-    halo.layer.borderWidth = 3.5;
-    halo.layer.borderColor = [SidelioTheme cyan].CGColor;
-    halo.layer.shadowColor = [SidelioTheme violet].CGColor;
-    halo.layer.shadowRadius = 22;
-    halo.layer.shadowOpacity = 0.85;
+    halo.layer.borderWidth = 2.5;
+    halo.layer.borderColor = [SidelioTheme accentSilver].CGColor;
+    halo.layer.shadowColor = [UIColor whiteColor].CGColor;
+    halo.layer.shadowRadius = 18;
+    halo.layer.shadowOpacity = 0.22;
     halo.layer.shadowOffset = CGSizeZero;
     [NSLayoutConstraint activateConstraints:@[
         [halo.widthAnchor constraintEqualToConstant:144],
@@ -79,28 +79,28 @@
     [stack addArrangedSubview:name];
 
     UILabel *role = [SidelioTheme makeBadgeWithText:@"Creatore & Sviluppatore C++20 di Sidelio"
-                                                 bg:[[SidelioTheme violet] colorWithAlphaComponent:0.28]
-                                                 fg:[SidelioTheme cyan]];
+                                                 bg:[SidelioTheme cardElevated]
+                                                 fg:[SidelioTheme accentSilver]];
     [stack addArrangedSubview:role];
 
     UILabel *desc = [[UILabel alloc] init];
     desc.text = @"Sidelio è una suite rivoluzionaria per il sideloading iOS scritta in C++20 nativo per Windows, Linux, macOS e On-Device iOS. "
-                @"Integra firma Mach-O nativa, Apple ID gratuiti (SRP-6a + Anisette v3), certificati a pagamento come KravaSign (.p12 + .mobileprovision / .mobilecert) con verifica OCSP live, tweak injection e il motore Tri-Core On-Device.";
-    desc.font = [UIFont systemFontOfSize:14.5];
-    desc.textColor = [UIColor colorWithRed:0.84 green:0.88 blue:0.97 alpha:1.0];
+                @"Integra firma Mach-O nativa, Apple ID gratuiti (SRP-6a + Anisette v3), certificati a pagamento come KravaSign (.p12 + .mobileprovision / .mobilecert) con verifica OCSP live, clonazione app, tweak injection e il motore Tri-Core On-Device.";
+    desc.font = [UIFont systemFontOfSize:14];
+    desc.textColor = [SidelioTheme textSecondary];
     desc.textAlignment = NSTextAlignmentCenter;
     desc.numberOfLines = 0;
     [stack addArrangedSubview:desc];
 
-    UIButton *gh = [SidelioTheme makeAuroraButtonWithTitle:@"GitHub • crepuscoloh/Sidelio"];
+    UIButton *gh = [SidelioTheme makePrimaryButtonWithTitle:@"GitHub • crepuscoloh/Sidelio"];
     [gh.widthAnchor constraintEqualToConstant:250].active = YES;
     [gh addTarget:self action:@selector(onOpenGithub) forControlEvents:UIControlEventTouchUpInside];
     [stack addArrangedSubview:gh];
 
     UILabel *ver = [[UILabel alloc] init];
-    ver.text = [NSString stringWithFormat:@"Sidelio iOS v%s • Tri-Core C++20 Engine", sidelio::kVersion];
+    ver.text = [NSString stringWithFormat:@"Sidelio iOS v%s • Stealth Carbon Edition", sidelio::kVersion];
     ver.font = [UIFont systemFontOfSize:12];
-    ver.textColor = [SidelioTheme textSecondary];
+    ver.textColor = [SidelioTheme textMuted];
     [stack addArrangedSubview:ver];
 }
 

@@ -303,6 +303,9 @@ bool IpaPatcher::apply_patches(const std::string& app_dir,
 
     std::string orig_bundle_id = plist.get("CFBundleIdentifier") ? plist.get("CFBundleIdentifier")->as_string() : "com.sidelio.app";
     std::string new_bundle_id = !opts.custom_bundle_id.empty() ? opts.custom_bundle_id : orig_bundle_id;
+    if (opts.clone_app && new_bundle_id == orig_bundle_id) {
+        new_bundle_id += ".clone2";
+    }
     if (opts.force_unique_bundle_id && !team_id_for_suffix.empty() &&
         new_bundle_id.find(team_id_for_suffix) == std::string::npos) {
         new_bundle_id += "." + team_id_for_suffix;
@@ -312,10 +315,18 @@ bool IpaPatcher::apply_patches(const std::string& app_dir,
         if (log) log(LogLevel::Info, "Patched Bundle ID: " + orig_bundle_id + " -> " + new_bundle_id);
     }
 
+    std::string orig_name = plist.get("CFBundleDisplayName")
+                                ? plist.get("CFBundleDisplayName")->as_string()
+                                : (plist.get("CFBundleName") ? plist.get("CFBundleName")->as_string() : root.stem().string());
     if (!opts.custom_display_name.empty()) {
         plist.set("CFBundleDisplayName", opts.custom_display_name);
         plist.set("CFBundleName", opts.custom_display_name);
         if (log) log(LogLevel::Info, "Patched Display Name: " + opts.custom_display_name);
+    } else if (opts.clone_app) {
+        std::string cloned_name = orig_name + " 2";
+        plist.set("CFBundleDisplayName", cloned_name);
+        plist.set("CFBundleName", cloned_name);
+        if (log) log(LogLevel::Info, "Clone Mode Display Name: " + cloned_name);
     }
     if (!opts.custom_version.empty()) {
         plist.set("CFBundleShortVersionString", opts.custom_version);
@@ -324,10 +335,22 @@ bool IpaPatcher::apply_patches(const std::string& app_dir,
     if (!opts.custom_min_ios.empty()) {
         plist.set("MinimumOSVersion", opts.custom_min_ios);
         if (log) log(LogLevel::Info, "Patched MinimumOSVersion: " + opts.custom_min_ios);
+    } else if (opts.strip_min_ios) {
+        plist.set("MinimumOSVersion", "14.0");
+        if (log) log(LogLevel::Info, "Lowered MinimumOSVersion to 14.0");
     }
     if (opts.remove_supported_devices && plist.contains("UISupportedDevices")) {
         plist.erase("UISupportedDevices");
         if (log) log(LogLevel::Info, "Removed UISupportedDevices restriction");
+    }
+    if (opts.remove_url_schemes && plist.contains("CFBundleURLTypes")) {
+        plist.erase("CFBundleURLTypes");
+        if (log) log(LogLevel::Info, "Removed CFBundleURLTypes (prevents clone conflicts)");
+    }
+    if (opts.force_ipad_fullscreen) {
+        plist.set("UIDeviceFamily", PlistValue(PlistArray{PlistValue(int64_t{1}), PlistValue(int64_t{2})}));
+        plist.set("UIRequiresFullScreen", false);
+        if (log) log(LogLevel::Info, "Enabled Universal iPhone + iPad multitasking support");
     }
     if (opts.enable_file_sharing) {
         plist.set("UIFileSharingEnabled", true);

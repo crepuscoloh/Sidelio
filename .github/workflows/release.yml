@@ -7,15 +7,15 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v1.0.0)'
+        description: 'Release tag name (e.g. v1.1.0)'
         required: true
-        default: 'v1.0.0'
+        default: 'v1.1.0'
 
 permissions:
   contents: write
 
 env:
-  SIDELIO_VERSION: "1.0.0"
+  SIDELIO_VERSION: "1.1.0"
 
 jobs:
   build-linux:
@@ -249,26 +249,36 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
           fi
           cat > release_notes.md <<'EOF'
-          ## 🚀 Sidelio v1.0.0 — Next-Generation C++20 iOS Sideloading Suite
+          ## 🖤 Sidelio v1.1.0 — Stealth Carbon Edition (Clean Black & Grey)
 
           Creato da **crepuscolo**.
 
-          ### Novità principali
-          - **Motore nativo C++20 (`sidelio_core`)** condiviso su **Windows, Linux, macOS e iOS On-Device**
-          - **Interfaccia Obsidian Aurora** a 60fps con pagina **Crediti** dedicata a **crepuscolo**
-          - **Apple ID Gratuiti (7 giorni)** con SRP-6a GrandSlam, 2FA, Anisette v3 multi-server & fix `-80045`
-          - **Certificati a pagamento (KravaSign, MapleSign, Apple Developer, Enterprise)**: import `.p12` + `.mobileprovision` / `.mobilecert` e **Auto-Import `.zip`** con verifica revoca **Apple OCSP live**
-          - **Sideloadly++ Power Options**: Tweak Injection (`.dylib`/`.framework`/`.deb`), Bundle ID & Name patching, File Sharing, JIT (`get-task-allow`), rimozione PlugIns/Watch
-          - **Motore Tri-Core On-Device (`Sidelio-v1.0.0-iOS-OnDevice.ipa`)**:
-            1. **Loopback Lockdown VPN** (`10.7.0.1:62078` + `.mobiledevicepairing`) — Free & Paid 100% On-Device
-            2. **Local HTTPS Ghost-Server** (`itms-services://`) — Firma locale on-device senza mai esporre la chiave `.p12`
-            3. **Sidelio Zero-Trust Relay Server** (`sidelio-server`) — Link OTA effimeri HTTPS + proxy Anisette v3
+          ### 🔧 Fix Critici (iOS On-Device)
+          - **Fix completo Selezione File su iOS**: risolto il bug per cui i file `.ipa`, `.tipa`, `.p12`, `.mobileprovision`, `.mobilecert`, `.zip`, `.dylib`, `.deb` e `.mobiledevicepairing` risultavano non selezionabili / ignorati al tap nel picker File di iOS (passaggio a `UIDocumentPickerViewController` in modalità `asCopy:YES` + dichiarazioni UTI complete in `Info.plist` + importazione sicura via `NSFileCoordinator`)
 
-          ### File allegati
-          - **Windows x64**: `Sidelio-v1.0.0-Windows-x64.zip`
-          - **Linux x86_64**: `Sidelio-v1.0.0-Linux-x86_64.tar.gz` & `Sidelio-v1.0.0-Linux-x86_64.deb`
-          - **macOS Apple Silicon**: `Sidelio-v1.0.0-macOS-arm64.dmg`
-          - **iOS On-Device**: `Sidelio-v1.0.0-iOS-OnDevice.ipa`
+          ### 🎨 Nuovo Tema Clean Nero & Grigio ("Stealth Carbon")
+          - Restyling completo **Nero & Grigio minimalista ad alto contrasto** sia su **iOS On-Device** che su **Desktop (Windows, Linux, macOS)**
+          - Superfici opache carbone/grafite, bordi hairline acciaio, bottoni primari bianco platino con testo nero e feedback aptico su iOS
+
+          ### ✨ Nuove Funzionalità v1.1.0
+          - **Libreria IPA Locale su iOS** (`Su iPhone -> Sidelio`): sfoglia e carica istantaneamente le IPA già salvate o firmate
+          - **Download Diretto IPA da URL** (iOS & Desktop) con barra di avanzamento live
+          - **Deep IPA Inspector** (iOS & Desktop): ispeziona Frameworks, PlugIns/Extensions, `UISupportedDevices`, eseguibile e versione iOS minima
+          - **Nuove Opzioni Sideloadly++**:
+            - **Clona App (2x)** — installa una seconda copia affiancata con Bundle ID & nome dedicati
+            - **Abbassa iOS Minimo (14.0)** — rimuove il blocco versione su iOS meno recenti
+            - **Rimuovi URL Schemes** — previene conflitti tra app clonate
+            - **Supporto Universale iPad / Multitasking** (`UIDeviceFamily = [1, 2]`)
+            - **Compressione Ultra-Fast Store (livello 0)** — repack 3–5× più veloce direttamente su iPhone
+          - **Export / Condivisione IPA Firmata** su iOS (`UIActivityViewController` + modalità `Solo IPA`)
+          - **Certificate Inspector & Certificato Attivo Persistente**: visualizza CN, Organizzazione, Team ID, Serial, SHA-1, UDID, Entitlements XML e verifica OCSP live; auto-probe intelligente password negli archivi `.zip` KravaSign/MapleSign
+          - **Tester Latenza Anisette v3** e **Tester Connessione Loopback VPN (`10.7.0.1:62078`)** su iOS + **Ricerca Live nei Repository**
+
+          ### 📦 File allegati
+          - **Windows x64**: `Sidelio-v1.1.0-Windows-x64.zip`
+          - **Linux x86_64**: `Sidelio-v1.1.0-Linux-x86_64.tar.gz` & `Sidelio-v1.1.0-Linux-x86_64.deb`
+          - **macOS Apple Silicon**: `Sidelio-v1.1.0-macOS-arm64.dmg`
+          - **iOS On-Device**: `Sidelio-v1.1.0-iOS-OnDevice.ipa`
           - **Checksums**: `SHA256SUMS.txt`
           EOF
 

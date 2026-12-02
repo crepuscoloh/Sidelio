@@ -10,25 +10,28 @@
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    self.window.backgroundColor = [SidelioTheme bgCanvas];
 
     UINavigationBarAppearance *navApp = [[UINavigationBarAppearance alloc] init];
     [navApp configureWithOpaqueBackground];
-    navApp.backgroundColor = [SidelioTheme bgCanvas];
+    navApp.backgroundColor = [SidelioTheme bgBar];
+    navApp.shadowColor = [SidelioTheme cardBorder];
     navApp.titleTextAttributes = @{NSForegroundColorAttributeName: [SidelioTheme textPrimary]};
     navApp.largeTitleTextAttributes = @{NSForegroundColorAttributeName: [SidelioTheme textPrimary]};
     [UINavigationBar appearance].standardAppearance = navApp;
     [UINavigationBar appearance].scrollEdgeAppearance = navApp;
-    [UINavigationBar appearance].tintColor = [SidelioTheme cyan];
+    [UINavigationBar appearance].tintColor = [SidelioTheme accentWhite];
 
     UITabBarAppearance *tabApp = [[UITabBarAppearance alloc] init];
     [tabApp configureWithOpaqueBackground];
-    tabApp.backgroundColor = [UIColor colorWithRed:0.047 green:0.059 blue:0.106 alpha:0.96];
+    tabApp.backgroundColor = [SidelioTheme bgBar];
+    tabApp.shadowColor = [SidelioTheme cardBorder];
     [UITabBar appearance].standardAppearance = tabApp;
     if (@available(iOS 15.0, *)) {
         [UITabBar appearance].scrollEdgeAppearance = tabApp;
     }
-    [UITabBar appearance].tintColor = [SidelioTheme cyan];
-    [UITabBar appearance].unselectedItemTintColor = [SidelioTheme textSecondary];
+    [UITabBar appearance].tintColor = [SidelioTheme accentWhite];
+    [UITabBar appearance].unselectedItemTintColor = [SidelioTheme textMuted];
 
     _studioVC = [[SideloadStudioVC alloc] init];
     _vaultVC = [[CertVaultVC alloc] init];
@@ -46,7 +49,7 @@
 
     _tabs = [[UITabBarController alloc] init];
     _tabs.viewControllers = @[
-        wrap(_studioVC, @"Studio", @"sparkles"),
+        wrap(_studioVC, @"Studio", @"square.and.arrow.down.fill"),
         wrap(_vaultVC, @"Certificati", @"key.fill"),
         wrap(sourcesVC, @"Store", @"square.grid.2x2.fill"),
         wrap(onDevVC, @"On-Device", @"antenna.radiowaves.left.and.right"),
@@ -59,10 +62,11 @@
 }
 
 - (BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey, id> *)options {
-    NSString *localPath = [[SidelioBridge shared] importInboxFile:url];
+    NSString *err = nil;
+    NSString *localPath = [[SidelioBridge shared] importInboxFile:url error:&err];
     if (!localPath) return NO;
     NSString *ext = localPath.pathExtension.lowercaseString;
-    if ([ext isEqualToString:@"ipa"]) {
+    if ([ext isEqualToString:@"ipa"] || [ext isEqualToString:@"tipa"]) {
         _tabs.selectedIndex = 0;
         [_studioVC loadIpaAtPath:localPath];
         return YES;

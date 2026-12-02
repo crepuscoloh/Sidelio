@@ -61,6 +61,7 @@ public:
     void remove_repo_url(const std::string& url);
 
     // Settings
+    std::string active_cert_id;
     std::string anisette_server;
     std::string relay_server_url;
     std::string pairing_file_path;
@@ -68,6 +69,7 @@ public:
     std::string language = "it"; // "it" or "en"
     bool auto_refresh_enabled = true;
     int client_info_mode = 0;    // 0 = WindowsICloud (2026 fix), 1 = MacXcode
+    int default_compression = 0; // 0 = Ultra-Fast Store (ideal on-device), 6 = Balanced
 
 private:
     std::string data_dir_;

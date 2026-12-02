@@ -35,11 +35,10 @@ void apply_obsidian_aurora_theme(Fonts& out_fonts, float dpi_scale) {
     cfg.OversampleV = 2;
     cfg.PixelSnapH = true;
 
-    // Include Latin Extended for accented Italian characters (è, é, à, ò, ù, ì, °, •, —)
     static const ImWchar kRanges[] = {
-        0x0020, 0x00FF, // Basic Latin + Latin Supplement (Italian accents!)
-        0x2010, 0x2027, // Dashes, bullets
-        0x2190, 0x21FF, // Arrows
+        0x0020, 0x00FF,
+        0x2010, 0x2027,
+        0x2190, 0x21FF,
         0,
     };
 
@@ -60,7 +59,7 @@ void apply_obsidian_aurora_theme(Fonts& out_fonts, float dpi_scale) {
     style.CellPadding = ImVec2(10, 8);
     style.ItemSpacing = ImVec2(10, 9);
     style.ItemInnerSpacing = ImVec2(8, 6);
-    style.ScrollbarSize = 8.0f;
+    style.ScrollbarSize = 7.0f;
     style.GrabMinSize = 10.0f;
 
     style.WindowBorderSize = 0.0f;
@@ -68,44 +67,45 @@ void apply_obsidian_aurora_theme(Fonts& out_fonts, float dpi_scale) {
     style.PopupBorderSize = 1.0f;
     style.FrameBorderSize = 1.0f;
     style.WindowRounding = 14.0f;
-    style.ChildRounding = 16.0f;
-    style.FrameRounding = 10.0f;
-    style.PopupRounding = 14.0f;
+    style.ChildRounding = 14.0f;
+    style.FrameRounding = 9.0f;
+    style.PopupRounding = 12.0f;
     style.ScrollbarRounding = 8.0f;
     style.GrabRounding = 8.0f;
-    style.TabRounding = 10.0f;
+    style.TabRounding = 9.0f;
 
+    // Clean Stealth Black & Grey monochrome styling
     ImVec4* c = style.Colors;
-    c[ImGuiCol_Text]                 = ImVec4(0.957f, 0.969f, 1.000f, 1.00f);
-    c[ImGuiCol_TextDisabled]         = ImVec4(0.450f, 0.495f, 0.620f, 1.00f);
-    c[ImGuiCol_WindowBg]             = ImVec4(0.031f, 0.039f, 0.071f, 1.00f);
-    c[ImGuiCol_ChildBg]              = ImVec4(0.071f, 0.086f, 0.149f, 0.88f);
-    c[ImGuiCol_PopupBg]              = ImVec4(0.082f, 0.102f, 0.176f, 0.98f);
-    c[ImGuiCol_Border]               = ImVec4(0.240f, 0.300f, 0.480f, 0.42f);
+    c[ImGuiCol_Text]                 = ImVec4(0.961f, 0.961f, 0.969f, 1.00f);
+    c[ImGuiCol_TextDisabled]         = ImVec4(0.450f, 0.450f, 0.490f, 1.00f);
+    c[ImGuiCol_WindowBg]             = ImVec4(0.027f, 0.027f, 0.031f, 1.00f);
+    c[ImGuiCol_ChildBg]              = ImVec4(0.075f, 0.075f, 0.086f, 0.96f);
+    c[ImGuiCol_PopupBg]              = ImVec4(0.085f, 0.085f, 0.098f, 0.99f);
+    c[ImGuiCol_Border]               = ImVec4(0.180f, 0.180f, 0.210f, 0.90f);
     c[ImGuiCol_BorderShadow]         = ImVec4(0.000f, 0.000f, 0.000f, 0.00f);
-    c[ImGuiCol_FrameBg]              = ImVec4(0.047f, 0.059f, 0.106f, 0.95f);
-    c[ImGuiCol_FrameBgHovered]       = ImVec4(0.082f, 0.102f, 0.184f, 1.00f);
-    c[ImGuiCol_FrameBgActive]        = ImVec4(0.118f, 0.133f, 0.255f, 1.00f);
-    c[ImGuiCol_TitleBg]              = ImVec4(0.047f, 0.059f, 0.106f, 1.00f);
-    c[ImGuiCol_TitleBgActive]        = ImVec4(0.071f, 0.086f, 0.149f, 1.00f);
-    c[ImGuiCol_ScrollbarBg]          = ImVec4(0.031f, 0.039f, 0.071f, 0.30f);
-    c[ImGuiCol_ScrollbarGrab]        = ImVec4(0.280f, 0.330f, 0.520f, 0.55f);
-    c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.486f, 0.361f, 1.000f, 0.80f);
-    c[ImGuiCol_ScrollbarGrabActive]  = ImVec4(0.000f, 0.898f, 1.000f, 0.90f);
-    c[ImGuiCol_CheckMark]            = ImVec4(0.000f, 0.898f, 1.000f, 1.00f);
-    c[ImGuiCol_SliderGrab]           = ImVec4(0.486f, 0.361f, 1.000f, 1.00f);
-    c[ImGuiCol_SliderGrabActive]     = ImVec4(0.000f, 0.898f, 1.000f, 1.00f);
-    c[ImGuiCol_Button]               = ImVec4(0.145f, 0.173f, 0.290f, 0.90f);
-    c[ImGuiCol_ButtonHovered]        = ImVec4(0.220f, 0.255f, 0.420f, 1.00f);
-    c[ImGuiCol_ButtonActive]         = ImVec4(0.486f, 0.361f, 1.000f, 0.90f);
-    c[ImGuiCol_Header]               = ImVec4(0.486f, 0.361f, 1.000f, 0.28f);
-    c[ImGuiCol_HeaderHovered]        = ImVec4(0.486f, 0.361f, 1.000f, 0.45f);
-    c[ImGuiCol_HeaderActive]         = ImVec4(0.486f, 0.361f, 1.000f, 0.65f);
-    c[ImGuiCol_Separator]            = ImVec4(0.240f, 0.300f, 0.480f, 0.35f);
-    c[ImGuiCol_Tab]                  = ImVec4(0.078f, 0.098f, 0.176f, 1.00f);
-    c[ImGuiCol_TabHovered]           = ImVec4(0.486f, 0.361f, 1.000f, 0.55f);
-    c[ImGuiCol_TabSelected]          = ImVec4(0.486f, 0.361f, 1.000f, 0.85f);
-    c[ImGuiCol_ModalWindowDimBg]     = ImVec4(0.020f, 0.025f, 0.050f, 0.72f);
+    c[ImGuiCol_FrameBg]              = ImVec4(0.043f, 0.043f, 0.051f, 1.00f);
+    c[ImGuiCol_FrameBgHovered]       = ImVec4(0.095f, 0.095f, 0.110f, 1.00f);
+    c[ImGuiCol_FrameBgActive]        = ImVec4(0.140f, 0.140f, 0.160f, 1.00f);
+    c[ImGuiCol_TitleBg]              = ImVec4(0.047f, 0.047f, 0.055f, 1.00f);
+    c[ImGuiCol_TitleBgActive]        = ImVec4(0.078f, 0.078f, 0.090f, 1.00f);
+    c[ImGuiCol_ScrollbarBg]          = ImVec4(0.027f, 0.027f, 0.031f, 0.40f);
+    c[ImGuiCol_ScrollbarGrab]        = ImVec4(0.240f, 0.240f, 0.275f, 0.80f);
+    c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.420f, 0.420f, 0.460f, 0.95f);
+    c[ImGuiCol_ScrollbarGrabActive]  = ImVec4(0.850f, 0.850f, 0.880f, 1.00f);
+    c[ImGuiCol_CheckMark]            = ImVec4(0.950f, 0.950f, 0.970f, 1.00f);
+    c[ImGuiCol_SliderGrab]           = ImVec4(0.850f, 0.850f, 0.880f, 1.00f);
+    c[ImGuiCol_SliderGrabActive]     = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);
+    c[ImGuiCol_Button]               = ImVec4(0.125f, 0.125f, 0.145f, 1.00f);
+    c[ImGuiCol_ButtonHovered]        = ImVec4(0.185f, 0.185f, 0.215f, 1.00f);
+    c[ImGuiCol_ButtonActive]         = ImVec4(0.260f, 0.260f, 0.300f, 1.00f);
+    c[ImGuiCol_Header]               = ImVec4(0.180f, 0.180f, 0.210f, 0.85f);
+    c[ImGuiCol_HeaderHovered]        = ImVec4(0.240f, 0.240f, 0.280f, 0.95f);
+    c[ImGuiCol_HeaderActive]         = ImVec4(0.320f, 0.320f, 0.360f, 1.00f);
+    c[ImGuiCol_Separator]            = ImVec4(0.165f, 0.165f, 0.192f, 0.90f);
+    c[ImGuiCol_Tab]                  = ImVec4(0.080f, 0.080f, 0.095f, 1.00f);
+    c[ImGuiCol_TabHovered]           = ImVec4(0.180f, 0.180f, 0.210f, 1.00f);
+    c[ImGuiCol_TabSelected]          = ImVec4(0.240f, 0.240f, 0.275f, 1.00f);
+    c[ImGuiCol_ModalWindowDimBg]     = ImVec4(0.000f, 0.000f, 0.000f, 0.78f);
 }
 
 GlTexture create_texture_from_rgba(const uint8_t* rgba, int width, int height) {
@@ -151,10 +151,9 @@ void draw_radial_glow(ImDrawList* dl, ImVec2 center, float radius, ImU32 core_rg
     int g = (core_rgb >> IM_COL32_G_SHIFT) & 0xFF;
     int b = (core_rgb >> IM_COL32_B_SHIFT) & 0xFF;
     ImU32 col_center = IM_COL32(r, g, b, static_cast<int>(max_alpha * 255.0f));
-    ImU32 col_mid    = IM_COL32(r, g, b, static_cast<int>(max_alpha * 0.36f * 255.0f));
+    ImU32 col_mid    = IM_COL32(r, g, b, static_cast<int>(max_alpha * 0.34f * 255.0f));
     ImU32 col_edge   = IM_COL32(r, g, b, 0);
 
-    // Smooth 2-band GPU vertex-interpolated radial gradient (zero banding!)
     const ImVec2 uv = dl->_Data->TexUvWhitePixel;
     float r_mid = radius * 0.45f;
     dl->PrimReserve(kSegs * 9, 1 + kSegs * 2);
@@ -188,23 +187,20 @@ void draw_rounded_gradient_rect(ImDrawList* dl, ImVec2 p0, ImVec2 p1, ImU32 col_
 } // namespace
 
 void draw_aurora_background(ImDrawList* dl, ImVec2 origin, ImVec2 size, float time_sec) {
+    // Pure obsidian canvas with subtle monochrome studio key-light gradients (clean black & grey!)
     dl->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), colors::kBgCanvas);
 
-    float dx1 = std::sin(time_sec * 0.35f) * 35.0f;
-    float dy1 = std::cos(time_sec * 0.25f) * 25.0f;
-    float dx2 = std::cos(time_sec * 0.30f) * 40.0f;
-    float dy2 = std::sin(time_sec * 0.28f) * 30.0f;
+    float dx = std::sin(time_sec * 0.22f) * 24.0f;
+    float dy = std::cos(time_sec * 0.18f) * 18.0f;
 
-    draw_radial_glow(dl, ImVec2(origin.x + size.x * 0.26f + dx1, origin.y + size.y * 0.16f + dy1),
-                     size.x * 0.42f, colors::kViolet, 0.24f);
-    draw_radial_glow(dl, ImVec2(origin.x + size.x * 0.88f + dx2, origin.y + size.y * 0.84f + dy2),
-                     size.x * 0.40f, colors::kCyan, 0.18f);
-    draw_radial_glow(dl, ImVec2(origin.x + size.x * 0.72f - dx1, origin.y + size.y * 0.18f + dy2),
-                     size.x * 0.28f, colors::kMagenta, 0.10f);
+    draw_radial_glow(dl, ImVec2(origin.x + size.x * 0.30f + dx, origin.y + size.y * 0.12f + dy),
+                     size.x * 0.42f, IM_COL32(190, 190, 204, 255), 0.055f);
+    draw_radial_glow(dl, ImVec2(origin.x + size.x * 0.88f - dx, origin.y + size.y * 0.88f - dy),
+                     size.x * 0.38f, IM_COL32(150, 150, 165, 255), 0.045f);
 }
 
 void draw_nav_icon(ImDrawList* dl, NavIcon icon, ImVec2 c, float r, ImU32 col) {
-    const float th = 1.8f;
+    const float th = 1.7f;
     switch (icon) {
         case NavIcon::Studio: {
             dl->AddQuad(ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y),
@@ -275,14 +271,14 @@ bool nav_pill_button(const char* label, NavIcon icon, bool active, float width, 
     ImVec2 p2(pos.x + sz.x, pos.y + sz.y);
 
     if (active) {
-        draw_rounded_gradient_rect(dl, pos, p2, IM_COL32(124, 92, 255, 76), IM_COL32(0, 229, 255, 28), 11.0f);
-        dl->AddRect(pos, p2, IM_COL32(124, 92, 255, 165), 11.0f, 0, 1.2f);
-        dl->AddRectFilled(ImVec2(pos.x + 2, pos.y + 8), ImVec2(pos.x + 5.5f, p2.y - 8), colors::kCyan, 2.0f);
+        dl->AddRectFilled(pos, p2, IM_COL32(34, 34, 40, 240), 10.0f);
+        dl->AddRect(pos, p2, IM_COL32(82, 82, 94, 210), 10.0f, 0, 1.0f);
+        dl->AddRectFilled(ImVec2(pos.x + 2, pos.y + 9), ImVec2(pos.x + 5.0f, p2.y - 9), colors::kTextPrimary, 2.0f);
     } else if (hovered) {
-        dl->AddRectFilled(pos, p2, IM_COL32(255, 255, 255, 16), 11.0f);
+        dl->AddRectFilled(pos, p2, IM_COL32(255, 255, 255, 12), 10.0f);
     }
 
-    ImU32 icon_col = active ? colors::kCyan : (hovered ? colors::kTextPrimary : colors::kTextSecondary);
+    ImU32 icon_col = active ? colors::kTextPrimary : (hovered ? colors::kTextPrimary : colors::kTextMuted);
     ImU32 text_col = active ? colors::kTextPrimary : (hovered ? colors::kTextPrimary : colors::kTextSecondary);
 
     draw_nav_icon(dl, icon, ImVec2(pos.x + 24.0f, pos.y + height * 0.5f), 7.5f, icon_col);
@@ -295,11 +291,11 @@ bool nav_pill_button(const char* label, NavIcon icon, bool active, float width, 
 }
 
 void begin_glass_card(const char* id, ImVec2 size, bool glow_border) {
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.071f, 0.086f, 0.153f, 0.84f));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.075f, 0.075f, 0.086f, 0.96f));
     ImGui::PushStyleColor(ImGuiCol_Border, glow_border
-                                               ? ImVec4(0.486f, 0.361f, 1.000f, 0.72f)
-                                               : ImVec4(0.240f, 0.300f, 0.480f, 0.40f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 16.0f);
+                                               ? ImVec4(0.320f, 0.320f, 0.365f, 0.95f)
+                                               : ImVec4(0.165f, 0.165f, 0.195f, 0.90f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 14.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18, 16));
     ImGui::BeginChild(id, size, ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
 }
@@ -311,12 +307,13 @@ void end_glass_card() {
 }
 
 bool aurora_button(const char* label, ImVec2 size, bool enabled) {
+    // Crisp Pure White / Brushed Silver CTA with jet-black typography
     ImGui::PushID(label);
     ImVec2 pos = ImGui::GetCursorScreenPos();
     if (size.x <= 0.0f) size.x = ImGui::GetContentRegionAvail().x;
     if (size.y <= 0.0f) size.y = 44.0f;
 
-    bool clicked = ImGui::InvisibleButton("##aurora_btn", size);
+    bool clicked = ImGui::InvisibleButton("##primary_btn", size);
     bool hovered = ImGui::IsItemHovered() && enabled;
     bool active = ImGui::IsItemActive() && enabled;
 
@@ -324,21 +321,20 @@ bool aurora_button(const char* label, ImVec2 size, bool enabled) {
     ImVec2 p2(pos.x + size.x, pos.y + size.y);
 
     if (!enabled) {
-        dl->AddRectFilled(pos, p2, IM_COL32(45, 52, 78, 160), 12.0f);
-        dl->AddRect(pos, p2, IM_COL32(90, 102, 145, 90), 12.0f, 0, 1.0f);
+        dl->AddRectFilled(pos, p2, IM_COL32(34, 34, 40, 210), 11.0f);
+        dl->AddRect(pos, p2, IM_COL32(58, 58, 68, 160), 11.0f, 0, 1.0f);
     } else {
         if (hovered) {
-            dl->AddRect(ImVec2(pos.x - 2, pos.y - 2), ImVec2(p2.x + 2, p2.y + 2),
-                        IM_COL32(0, 229, 255, 95), 14.0f, 0, 2.5f);
+            dl->AddRect(ImVec2(pos.x - 1.5f, pos.y - 1.5f), ImVec2(p2.x + 1.5f, p2.y + 1.5f),
+                        IM_COL32(255, 255, 255, 70), 12.5f, 0, 2.0f);
         }
-        ImU32 c_left = active ? IM_COL32(102, 74, 224, 255) : (hovered ? IM_COL32(142, 110, 255, 255) : IM_COL32(124, 92, 255, 255));
-        ImU32 c_right = active ? IM_COL32(0, 194, 224, 255) : (hovered ? IM_COL32(48, 240, 255, 255) : IM_COL32(0, 214, 245, 255));
-        draw_rounded_gradient_rect(dl, pos, p2, c_left, c_right, 12.0f);
-        dl->AddRect(pos, p2, IM_COL32(255, 255, 255, 60), 12.0f, 0, 1.0f);
+        ImU32 c_left  = active ? IM_COL32(205, 205, 214, 255) : (hovered ? IM_COL32(255, 255, 255, 255) : IM_COL32(246, 246, 249, 255));
+        ImU32 c_right = active ? IM_COL32(182, 182, 192, 255) : (hovered ? IM_COL32(236, 236, 242, 255) : IM_COL32(216, 216, 224, 255));
+        draw_rounded_gradient_rect(dl, pos, p2, c_left, c_right, 11.0f);
     }
 
     ImVec2 tsz = ImGui::CalcTextSize(label);
-    ImU32 tcol = enabled ? IM_COL32(10, 14, 26, 255) : colors::kTextSecondary;
+    ImU32 tcol = enabled ? IM_COL32(9, 9, 11, 255) : colors::kTextMuted;
     dl->AddText(ImVec2(pos.x + (size.x - tsz.x) * 0.5f, pos.y + (size.y - tsz.y) * 0.5f), tcol, label);
 
     ImGui::PopID();
@@ -346,10 +342,10 @@ bool aurora_button(const char* label, ImVec2 size, bool enabled) {
 }
 
 bool glass_button(const char* label, ImVec2 size) {
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.118f, 0.145f, 0.255f, 0.85f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.180f, 0.220f, 0.370f, 0.95f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.486f, 0.361f, 1.000f, 0.80f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.118f, 0.118f, 0.137f, 1.00f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.176f, 0.176f, 0.204f, 1.00f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.240f, 0.240f, 0.275f, 1.00f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 9.0f);
     bool res = ImGui::Button(label, size);
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(3);
@@ -370,15 +366,14 @@ bool toggle_switch(const char* label, bool* value) {
     bool hovered = ImGui::IsItemHovered();
 
     ImU32 bg = *value
-                   ? (hovered ? IM_COL32(142, 112, 255, 255) : colors::kViolet)
-                   : (hovered ? IM_COL32(55, 65, 98, 255) : IM_COL32(38, 46, 74, 255));
+                   ? (hovered ? IM_COL32(255, 255, 255, 255) : IM_COL32(236, 236, 242, 255))
+                   : (hovered ? IM_COL32(58, 58, 68, 255) : IM_COL32(38, 38, 45, 255));
     dl->AddRectFilled(p, ImVec2(p.x + width, p.y + height), bg, radius);
-    if (*value) {
-        dl->AddRect(p, ImVec2(p.x + width, p.y + height), IM_COL32(0, 229, 255, 130), radius, 0, 1.0f);
-    }
+    dl->AddRect(p, ImVec2(p.x + width, p.y + height), colors::kCardBorder, radius, 0, 1.0f);
 
     float knob_x = *value ? (p.x + width - radius) : (p.x + radius);
-    dl->AddCircleFilled(ImVec2(knob_x, p.y + radius), radius - 3.0f, IM_COL32(248, 250, 255, 255), 24);
+    ImU32 knob_col = *value ? IM_COL32(10, 10, 12, 255) : IM_COL32(180, 180, 190, 255);
+    dl->AddCircleFilled(ImVec2(knob_x, p.y + radius), radius - 3.0f, knob_col, 24);
 
     ImGui::SameLine(0, 10.0f);
     ImGui::AlignTextToFramePadding();
@@ -392,17 +387,16 @@ bool segmented_switch(const char* id, const char* left_label, const char* right_
     ImGui::PushID(id);
     bool changed = false;
     ImVec2 pos = ImGui::GetCursorScreenPos();
-    float h = 38.0f;
+    float h = 36.0f;
     float half = width * 0.5f;
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
-    dl->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + h), IM_COL32(12, 15, 26, 255), 11.0f);
-    dl->AddRect(pos, ImVec2(pos.x + width, pos.y + h), colors::kCardBorder, 11.0f, 0, 1.0f);
+    dl->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + h), IM_COL32(11, 11, 13, 255), 10.0f);
+    dl->AddRect(pos, ImVec2(pos.x + width, pos.y + h), colors::kCardBorder, 10.0f, 0, 1.0f);
 
-    // Highlight active segment
     ImVec2 seg_min = *right_selected ? ImVec2(pos.x + half + 3, pos.y + 3) : ImVec2(pos.x + 3, pos.y + 3);
     ImVec2 seg_max = *right_selected ? ImVec2(pos.x + width - 3, pos.y + h - 3) : ImVec2(pos.x + half - 3, pos.y + h - 3);
-    dl->AddRectFilled(seg_min, seg_max, IM_COL32(124, 92, 255, 195), 9.0f);
+    dl->AddRectFilled(seg_min, seg_max, IM_COL32(242, 242, 246, 255), 8.0f);
 
     if (ImGui::InvisibleButton("##seg_l", ImVec2(half, h))) {
         if (*right_selected) { *right_selected = false; changed = true; }
@@ -415,9 +409,9 @@ bool segmented_switch(const char* id, const char* left_label, const char* right_
     ImVec2 ls = ImGui::CalcTextSize(left_label);
     ImVec2 rs = ImGui::CalcTextSize(right_label);
     dl->AddText(ImVec2(pos.x + (half - ls.x) * 0.5f, pos.y + (h - ls.y) * 0.5f),
-                !*right_selected ? colors::kTextPrimary : colors::kTextSecondary, left_label);
+                !*right_selected ? IM_COL32(10, 10, 12, 255) : colors::kTextSecondary, left_label);
     dl->AddText(ImVec2(pos.x + half + (half - rs.x) * 0.5f, pos.y + (h - rs.y) * 0.5f),
-                *right_selected ? colors::kTextPrimary : colors::kTextSecondary, right_label);
+                *right_selected ? IM_COL32(10, 10, 12, 255) : colors::kTextSecondary, right_label);
 
     ImGui::PopID();
     return changed;
@@ -430,6 +424,7 @@ void status_badge(const char* text, ImU32 bg_col, ImU32 text_col) {
     ImVec2 sz(tsz.x + pad.x * 2, tsz.y + pad.y * 2);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(pos, ImVec2(pos.x + sz.x, pos.y + sz.y), bg_col, sz.y * 0.5f);
+    dl->AddRect(pos, ImVec2(pos.x + sz.x, pos.y + sz.y), IM_COL32(255, 255, 255, 22), sz.y * 0.5f, 0, 1.0f);
     dl->AddText(ImVec2(pos.x + pad.x, pos.y + pad.y), text_col, text);
     ImGui::Dummy(sz);
 }
@@ -441,17 +436,17 @@ void aurora_progress_bar(float fraction, ImVec2 size, const char* overlay_text) 
     ImVec2 p2(pos.x + size.x, pos.y + size.y);
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
-    dl->AddRectFilled(pos, p2, IM_COL32(16, 20, 36, 255), size.y * 0.5f);
+    dl->AddRectFilled(pos, p2, IM_COL32(16, 16, 20, 255), size.y * 0.5f);
     if (fraction > 0.005f) {
         float fw = std::max(size.y, size.x * fraction);
         ImVec2 fp2(pos.x + fw, p2.y);
-        draw_rounded_gradient_rect(dl, pos, fp2, colors::kViolet, colors::kCyan, size.y * 0.5f);
+        draw_rounded_gradient_rect(dl, pos, fp2, IM_COL32(180, 180, 192, 255), IM_COL32(250, 250, 254, 255), size.y * 0.5f);
     }
     dl->AddRect(pos, p2, colors::kCardBorder, size.y * 0.5f, 0, 1.0f);
     if (overlay_text && overlay_text[0] != '\0') {
         ImVec2 tsz = ImGui::CalcTextSize(overlay_text);
         dl->AddText(ImVec2(pos.x + (size.x - tsz.x) * 0.5f, pos.y + (size.y - tsz.y) * 0.5f),
-                    colors::kTextPrimary, overlay_text);
+                    fraction > 0.5f ? IM_COL32(10, 10, 12, 255) : colors::kTextPrimary, overlay_text);
     }
     ImGui::Dummy(size);
 }
@@ -462,26 +457,22 @@ void draw_circular_aurora_avatar(const GlTexture& tex, float diameter, float tim
     float r = diameter * 0.5f;
     ImVec2 center(pos.x + r, pos.y + r);
 
-    // Outer ambient aurora glow
-    draw_radial_glow(dl, center, r * 1.48f, colors::kViolet, 0.28f);
-    draw_radial_glow(dl, ImVec2(center.x + 8, center.y + 8), r * 1.32f, colors::kCyan, 0.16f);
+    // Subtle soft studio rim light behind circular avatar
+    draw_radial_glow(dl, center, r * 1.42f, IM_COL32(220, 220, 232, 255), 0.14f);
 
-    // Animated rotating segmented gradient ring
+    // Brushed platinum / graphite rotating ring
     constexpr int kSegs = 64;
-    float phase = animate_halo ? time_sec * 1.1f : 0.0f;
+    float phase = animate_halo ? time_sec * 0.8f : 0.0f;
     for (int i = 0; i < kSegs; ++i) {
         float a0 = (static_cast<float>(i) / kSegs) * 6.2831853f;
         float a1 = (static_cast<float>(i + 1) / kSegs) * 6.2831853f;
         float wave = 0.5f + 0.5f * std::sin(a0 + phase);
-        int red   = static_cast<int>(124 * (1.0f - wave) + 0 * wave);
-        int green = static_cast<int>(92 * (1.0f - wave) + 229 * wave);
-        int blue  = static_cast<int>(255);
-        ImVec2 p0(center.x + std::cos(a0) * (r + 3.5f), center.y + std::sin(a0) * (r + 3.5f));
-        ImVec2 p1(center.x + std::cos(a1) * (r + 3.5f), center.y + std::sin(a1) * (r + 3.5f));
-        dl->AddLine(p0, p1, IM_COL32(red, green, blue, 235), 3.5f);
+        int lum = static_cast<int>(78 + 166 * wave);
+        ImVec2 p0(center.x + std::cos(a0) * (r + 3.0f), center.y + std::sin(a0) * (r + 3.0f));
+        ImVec2 p1(center.x + std::cos(a1) * (r + 3.0f), center.y + std::sin(a1) * (r + 3.0f));
+        dl->AddLine(p0, p1, IM_COL32(lum, lum, std::min(255, lum + 6), 240), 2.8f);
     }
 
-    // Draw circularly-clipped texture using ImGui's AddImageRounded (radius = half diameter!)
     if (tex.valid()) {
         dl->AddImageRounded(
             static_cast<ImTextureID>(static_cast<uintptr_t>(tex.id)),

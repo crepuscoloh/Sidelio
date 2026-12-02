@@ -61,6 +61,19 @@ struct AppState {
     bool remove_plugins = false;
     bool remove_watch_app = true;
     bool enable_jit = false;
+    bool clone_app = false;
+    bool strip_min_ios = false;
+    bool remove_url_schemes = false;
+    bool force_ipad_fullscreen = false;
+    int compression_level = 0; // 0 = Fast Store, 6 = Balanced, 9 = Max
+
+    // Direct IPA URL downloader & Deep Inspector modals
+    char ipa_url_input[512]{};
+    std::atomic<bool> downloading_ipa{false};
+    std::atomic<float> download_progress{0.0f};
+    bool show_url_download_modal = false;
+    bool show_ipa_inspector = false;
+    int inspect_cert_idx = -1;
 
     // Signing mode: false = Free Apple ID, true = Paid/Custom Cert (.p12 + .mobileprovision/.mobilecert)
     bool use_paid_cert = false;

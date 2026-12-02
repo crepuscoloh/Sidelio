@@ -1,7 +1,7 @@
 #import "SidelioControllers.h"
 #import "SidelioBridge.h"
 #import "SidelioTheme.h"
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include "sidelio/repo_store.hpp"
 
 @implementation SideloadStudioVC {
     UIScrollView *_scroll;
@@ -9,31 +9,49 @@
     UIImageView *_appIconView;
     UILabel *_appTitleLbl;
     UILabel *_appMetaLbl;
+    UIButton *_inspectBtn;
+    UIButton *_shareSignedBtn;
+
     UITextField *_nameField;
     UITextField *_bundleField;
+    UITextField *_versionField;
     UISegmentedControl *_certModeSeg;
     UILabel *_certInfoLbl;
     UISegmentedControl *_engineSeg;
+    UISegmentedControl *_compSeg;
+
+    UISwitch *_cloneSw;
     UISwitch *_fileShareSw;
     UISwitch *_removePluginsSw;
+    UISwitch *_stripMinIosSw;
+    UISwitch *_removeUrlSchemesSw;
+    UISwitch *_ipadSw;
     UISwitch *_jitSw;
+
+    UILabel *_tweaksLbl;
     UIButton *_installBtn;
     UIProgressView *_progressBar;
     UILabel *_stageLbl;
     UITextView *_logView;
+
     NSMutableArray<NSString *> *_tweaks;
-    NSInteger _pickerTarget; // 0 = IPA, 1 = Tweak
+    sidelio::IPAInfo _loadedIpa;
+    BOOL _hasIpa;
+    NSInteger _pickerTarget; // 0 = IPA, 1 = Tweak, 2 = Custom Icon
+    NSString *_customIconPath;
     BOOL _busy;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Sidelio Studio";
+    self.title = @"Sidelio";
     _tweaks = [NSMutableArray array];
-    [SidelioTheme applyAuroraBackdropToView:self.view];
+    [SidelioTheme applyCleanBackdropToView:self.view];
+    [SidelioTheme attachKeyboardDismissToView:self.view];
 
     _scroll = [[UIScrollView alloc] init];
     _scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    _scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     [self.view addSubview:_scroll];
     [NSLayoutConstraint activateConstraints:@[
         [_scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
@@ -49,7 +67,7 @@
     [_scroll addSubview:_stack];
     [NSLayoutConstraint activateConstraints:@[
         [_stack.topAnchor constraintEqualToAnchor:_scroll.topAnchor constant:16],
-        [_stack.bottomAnchor constraintEqualToAnchor:_scroll.bottomAnchor constant:-24],
+        [_stack.bottomAnchor constraintEqualToAnchor:_scroll.bottomAnchor constant:-28],
         [_stack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16],
         [_stack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16],
     ]];
@@ -63,16 +81,16 @@
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self refreshCertSummary];
-    _engineSeg.selectedSegmentIndex = [SidelioBridge shared].onDeviceEngineMode;
     NSString *ipaPath = [SidelioBridge shared].activeIpaPath;
-    if (ipaPath.length > 0) [self loadIpaAtPath:ipaPath];
+    if (ipaPath.length > 0 && (!_hasIpa || ![ipaPath isEqualToString:[NSString stringWithUTF8String:_loadedIpa.file_path.c_str()]])) {
+        [self loadIpaAtPath:ipaPath];
+    }
 }
 
-- (void)buildIpaCard {
-    UIView *card = [SidelioTheme makeGlassCard];
+- (UIStackView *)addInnerStackToCard:(UIView *)card {
     UIStackView *inner = [[UIStackView alloc] init];
     inner.axis = UILayoutConstraintAxisVertical;
-    inner.spacing = 12;
+    inner.spacing = 10;
     inner.translatesAutoresizingMaskIntoConstraints = NO;
     [card addSubview:inner];
     [NSLayoutConstraint activateConstraints:@[
@@ -81,6 +99,12 @@
         [inner.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
         [inner.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
     ]];
+    return inner;
+}
+
+- (void)buildIpaCard {
+    UIView *card = [SidelioTheme makeCard];
+    UIStackView *inner = [self addInnerStackToCard:card];
 
     UIStackView *row = [[UIStackView alloc] init];
     row.axis = UILayoutConstraintAxisHorizontal;
@@ -90,23 +114,25 @@
     _appIconView = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"AppIcon-180"]];
     _appIconView.translatesAutoresizingMaskIntoConstraints = NO;
     _appIconView.contentMode = UIViewContentModeScaleAspectFill;
-    _appIconView.layer.cornerRadius = 16;
+    _appIconView.layer.cornerRadius = 15;
+    _appIconView.layer.borderWidth = 1.0;
+    _appIconView.layer.borderColor = [SidelioTheme cardBorder].CGColor;
     _appIconView.clipsToBounds = YES;
     [NSLayoutConstraint activateConstraints:@[
-        [_appIconView.widthAnchor constraintEqualToConstant:64],
-        [_appIconView.heightAnchor constraintEqualToConstant:64],
+        [_appIconView.widthAnchor constraintEqualToConstant:62],
+        [_appIconView.heightAnchor constraintEqualToConstant:62],
     ]];
 
     UIStackView *metaStack = [[UIStackView alloc] init];
     metaStack.axis = UILayoutConstraintAxisVertical;
-    metaStack.spacing = 4;
+    metaStack.spacing = 3;
     _appTitleLbl = [[UILabel alloc] init];
-    _appTitleLbl.text = @"Nessuna IPA selezionata";
-    _appTitleLbl.font = [UIFont systemFontOfSize:18 weight:UIFontWeightBold];
+    _appTitleLbl.text = @"Nessuna IPA caricata";
+    _appTitleLbl.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
     _appTitleLbl.textColor = [SidelioTheme textPrimary];
     _appMetaLbl = [[UILabel alloc] init];
-    _appMetaLbl.text = @"Scegli un file .ipa da File o da Store";
-    _appMetaLbl.font = [UIFont systemFontOfSize:13];
+    _appMetaLbl.text = @"Seleziona da File, dalla Libreria Locale o da URL";
+    _appMetaLbl.font = [UIFont systemFontOfSize:12.5];
     _appMetaLbl.textColor = [SidelioTheme textSecondary];
     _appMetaLbl.numberOfLines = 2;
     [metaStack addArrangedSubview:_appTitleLbl];
@@ -116,48 +142,64 @@
     [row addArrangedSubview:metaStack];
     [inner addArrangedSubview:row];
 
-    UIButton *pickIpa = [SidelioTheme makeGlassButtonWithTitle:@"Seleziona file .IPA da File"];
+    UIButton *pickIpa = [SidelioTheme makePrimaryButtonWithTitle:@"Seleziona .IPA da File"];
     [pickIpa addTarget:self action:@selector(onPickIpa) forControlEvents:UIControlEventTouchUpInside];
     [inner addArrangedSubview:pickIpa];
+
+    UIStackView *subBtns = [[UIStackView alloc] init];
+    subBtns.axis = UILayoutConstraintAxisHorizontal;
+    subBtns.distribution = UIStackViewDistributionFillEqually;
+    subBtns.spacing = 8;
+
+    UIButton *libBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"Libreria Locale"];
+    [libBtn addTarget:self action:@selector(onOpenLocalLibrary) forControlEvents:UIControlEventTouchUpInside];
+
+    UIButton *urlBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"Importa da URL"];
+    [urlBtn addTarget:self action:@selector(onImportFromUrl) forControlEvents:UIControlEventTouchUpInside];
+
+    [subBtns addArrangedSubview:libBtn];
+    [subBtns addArrangedSubview:urlBtn];
+    [inner addArrangedSubview:subBtns];
+
+    _inspectBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"Ispeziona IPA (Frameworks, PlugIns, Info.plist)"];
+    _inspectBtn.hidden = YES;
+    [_inspectBtn addTarget:self action:@selector(onInspectIpa) forControlEvents:UIControlEventTouchUpInside];
+    [inner addArrangedSubview:_inspectBtn];
 
     [_stack addArrangedSubview:card];
 }
 
 - (void)buildSigningCard {
-    UIView *card = [SidelioTheme makeGlassCard];
-    UIStackView *inner = [[UIStackView alloc] init];
-    inner.axis = UILayoutConstraintAxisVertical;
-    inner.spacing = 10;
-    inner.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:inner];
-    [NSLayoutConstraint activateConstraints:@[
-        [inner.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
-        [inner.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
-        [inner.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
-        [inner.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
-    ]];
+    UIView *card = [SidelioTheme makeCard];
+    UIStackView *inner = [self addInnerStackToCard:card];
 
-    UILabel *hdr = [[UILabel alloc] init];
-    hdr.text = @"Certificato & Motore On-Device";
-    hdr.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
-    hdr.textColor = [SidelioTheme textPrimary];
-    [inner addArrangedSubview:hdr];
+    [inner addArrangedSubview:[SidelioTheme makeSectionHeader:@"Certificato & Motore On-Device"]];
 
-    _certModeSeg = [[UISegmentedControl alloc] initWithItems:@[@"Apple ID Gratis (7g)", @"Cert Paid (.p12 / Krava)"]];
+    _certModeSeg = [[UISegmentedControl alloc] initWithItems:@[@"Apple ID (7g)", @"Cert Paid (.p12)"]];
     _certModeSeg.selectedSegmentIndex = [SidelioBridge shared].engine.vault().certificates().empty() ? 0 : 1;
-    _certModeSeg.selectedSegmentTintColor = [SidelioTheme violet];
+    _certModeSeg.selectedSegmentTintColor = [SidelioTheme cardElevated];
+    [_certModeSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: [SidelioTheme textSecondary]} forState:UIControlStateNormal];
+    [_certModeSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: [SidelioTheme textPrimary]} forState:UIControlStateSelected];
     [_certModeSeg addTarget:self action:@selector(refreshCertSummary) forControlEvents:UIControlEventValueChanged];
     [inner addArrangedSubview:_certModeSeg];
 
     _certInfoLbl = [[UILabel alloc] init];
     _certInfoLbl.font = [UIFont systemFontOfSize:12.5];
-    _certInfoLbl.textColor = [SidelioTheme cyan];
+    _certInfoLbl.textColor = [SidelioTheme textSecondary];
     _certInfoLbl.numberOfLines = 2;
     [inner addArrangedSubview:_certInfoLbl];
 
-    _engineSeg = [[UISegmentedControl alloc] initWithItems:@[@"Loopback VPN", @"Local HTTPS", @"Relay Server"]];
+    UILabel *engLbl = [[UILabel alloc] init];
+    engLbl.text = @"Modalita Installazione";
+    engLbl.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    engLbl.textColor = [SidelioTheme textMuted];
+    [inner addArrangedSubview:engLbl];
+
+    _engineSeg = [[UISegmentedControl alloc] initWithItems:@[@"Loopback", @"HTTPS", @"Relay", @"Solo IPA"]];
     _engineSeg.selectedSegmentIndex = [SidelioBridge shared].onDeviceEngineMode;
-    _engineSeg.selectedSegmentTintColor = [SidelioTheme violet];
+    _engineSeg.selectedSegmentTintColor = [SidelioTheme cardElevated];
+    [_engineSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: [SidelioTheme textSecondary]} forState:UIControlStateNormal];
+    [_engineSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: [SidelioTheme textPrimary]} forState:UIControlStateSelected];
     [_engineSeg addTarget:self action:@selector(onEngineChanged) forControlEvents:UIControlEventValueChanged];
     [inner addArrangedSubview:_engineSeg];
 
@@ -165,29 +207,19 @@
 }
 
 - (void)buildOptionsCard {
-    UIView *card = [SidelioTheme makeGlassCard];
-    UIStackView *inner = [[UIStackView alloc] init];
-    inner.axis = UILayoutConstraintAxisVertical;
-    inner.spacing = 10;
-    inner.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:inner];
-    [NSLayoutConstraint activateConstraints:@[
-        [inner.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
-        [inner.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
-        [inner.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
-        [inner.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
-    ]];
+    UIView *card = [SidelioTheme makeCard];
+    UIStackView *inner = [self addInnerStackToCard:card];
 
-    UILabel *hdr = [[UILabel alloc] init];
-    hdr.text = @"Opzioni Sideloadly++";
-    hdr.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
-    hdr.textColor = [SidelioTheme textPrimary];
-    [inner addArrangedSubview:hdr];
+    [inner addArrangedSubview:[SidelioTheme makeSectionHeader:@"Opzioni Avanzate (Sideloadly++)"]];
 
-    _nameField = [SidelioTheme makeTextFieldWithPlaceholder:@"Nome App personalizzato (opzionale)" secure:NO];
-    _bundleField = [SidelioTheme makeTextFieldWithPlaceholder:@"Bundle ID personalizzato (opzionale)" secure:NO];
+    _nameField = [SidelioTheme makeTextFieldWithPlaceholder:@"Nome App (opzionale)" secure:NO];
+    _bundleField = [SidelioTheme makeTextFieldWithPlaceholder:@"Bundle ID (opzionale)" secure:NO];
+    _versionField = [SidelioTheme makeTextFieldWithPlaceholder:@"Versione (opzionale)" secure:NO];
     [inner addArrangedSubview:_nameField];
     [inner addArrangedSubview:_bundleField];
+    [inner addArrangedSubview:_versionField];
+
+    [inner addArrangedSubview:[SidelioTheme makeDivider]];
 
     auto makeSwitchRow = ^UIView *(NSString *title, UISwitch *sw) {
         UIStackView *r = [[UIStackView alloc] init];
@@ -197,51 +229,91 @@
         l.text = title;
         l.font = [UIFont systemFontOfSize:13.5];
         l.textColor = [SidelioTheme textPrimary];
-        sw.onTintColor = [SidelioTheme violet];
+        sw.onTintColor = [SidelioTheme accentSilver];
+        sw.thumbTintColor = [SidelioTheme accentWhite];
         [r addArrangedSubview:l];
         [r addArrangedSubview:sw];
         return r;
     };
 
+    _cloneSw = [[UISwitch alloc] init];
     _fileShareSw = [[UISwitch alloc] init];
     _removePluginsSw = [[UISwitch alloc] init];
+    _stripMinIosSw = [[UISwitch alloc] init];
+    _removeUrlSchemesSw = [[UISwitch alloc] init];
+    _ipadSw = [[UISwitch alloc] init];
     _jitSw = [[UISwitch alloc] init];
+
+    [inner addArrangedSubview:makeSwitchRow(@"Clona App (Installa 2a copia)", _cloneSw)];
     [inner addArrangedSubview:makeSwitchRow(@"Abilita File Sharing (App File)", _fileShareSw)];
     [inner addArrangedSubview:makeSwitchRow(@"Rimuovi PlugIns (risparmia App ID)", _removePluginsSw)];
-    [inner addArrangedSubview:makeSwitchRow(@"Abilita JIT (get-task-allow)", _jitSw)];
+    [inner addArrangedSubview:makeSwitchRow(@"Abbassa iOS Minimo a 14.0", _stripMinIosSw)];
+    [inner addArrangedSubview:makeSwitchRow(@"Rimuovi URL Schemes (anti-conflitto)", _removeUrlSchemesSw)];
+    [inner addArrangedSubview:makeSwitchRow(@"Forza Supporto Universale iPad", _ipadSw)];
+    [inner addArrangedSubview:makeSwitchRow(@"Abilita JIT / Debug (get-task-allow)", _jitSw)];
 
-    UIButton *tweakBtn = [SidelioTheme makeGlassButtonWithTitle:@"+ Inietta Tweak (.dylib / .deb)"];
+    [inner addArrangedSubview:[SidelioTheme makeDivider]];
+
+    UILabel *compLbl = [[UILabel alloc] init];
+    compLbl.text = @"Velocita Compressione IPA";
+    compLbl.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    compLbl.textColor = [SidelioTheme textMuted];
+    [inner addArrangedSubview:compLbl];
+
+    _compSeg = [[UISegmentedControl alloc] initWithItems:@[@"Istantanea (Store)", @"Bilanciata", @"Compatta"]];
+    _compSeg.selectedSegmentIndex = 0; // Ultra-fast on iPhone CPU!
+    _compSeg.selectedSegmentTintColor = [SidelioTheme cardElevated];
+    [_compSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: [SidelioTheme textSecondary]} forState:UIControlStateNormal];
+    [_compSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: [SidelioTheme textPrimary]} forState:UIControlStateSelected];
+    [inner addArrangedSubview:_compSeg];
+
+    [inner addArrangedSubview:[SidelioTheme makeDivider]];
+
+    UIStackView *tweakBtns = [[UIStackView alloc] init];
+    tweakBtns.axis = UILayoutConstraintAxisHorizontal;
+    tweakBtns.distribution = UIStackViewDistributionFillEqually;
+    tweakBtns.spacing = 8;
+
+    UIButton *tweakBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"+ Tweak (.dylib/.deb)"];
     [tweakBtn addTarget:self action:@selector(onPickTweak) forControlEvents:UIControlEventTouchUpInside];
-    [inner addArrangedSubview:tweakBtn];
+
+    UIButton *iconBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"Icona (.png)"];
+    [iconBtn addTarget:self action:@selector(onPickIcon) forControlEvents:UIControlEventTouchUpInside];
+
+    [tweakBtns addArrangedSubview:tweakBtn];
+    [tweakBtns addArrangedSubview:iconBtn];
+    [inner addArrangedSubview:tweakBtns];
+
+    _tweaksLbl = [[UILabel alloc] init];
+    _tweaksLbl.text = @"Nessun tweak o icona custom in coda";
+    _tweaksLbl.font = [UIFont systemFontOfSize:12];
+    _tweaksLbl.textColor = [SidelioTheme textMuted];
+    _tweaksLbl.numberOfLines = 0;
+    [inner addArrangedSubview:_tweaksLbl];
 
     [_stack addArrangedSubview:card];
 }
 
 - (void)buildActionCard {
-    UIView *card = [SidelioTheme makeGlassCard];
-    UIStackView *inner = [[UIStackView alloc] init];
-    inner.axis = UILayoutConstraintAxisVertical;
-    inner.spacing = 10;
-    inner.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:inner];
-    [NSLayoutConstraint activateConstraints:@[
-        [inner.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
-        [inner.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
-        [inner.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
-        [inner.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
-    ]];
+    UIView *card = [SidelioTheme makeCard];
+    UIStackView *inner = [self addInnerStackToCard:card];
 
-    _installBtn = [SidelioTheme makeAuroraButtonWithTitle:@"FIRMA & INSTALLA ON-DEVICE"];
+    _installBtn = [SidelioTheme makePrimaryButtonWithTitle:@"FIRMA & INSTALLA"];
     [_installBtn addTarget:self action:@selector(onStartSideload) forControlEvents:UIControlEventTouchUpInside];
     [inner addArrangedSubview:_installBtn];
 
+    _shareSignedBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"Condividi / Salva IPA Firmata"];
+    _shareSignedBtn.hidden = YES;
+    [_shareSignedBtn addTarget:self action:@selector(onShareSignedIpa) forControlEvents:UIControlEventTouchUpInside];
+    [inner addArrangedSubview:_shareSignedBtn];
+
     _progressBar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
-    _progressBar.progressTintColor = [SidelioTheme cyan];
-    _progressBar.trackTintColor = [UIColor colorWithWhite:0.2 alpha:0.5];
+    _progressBar.progressTintColor = [SidelioTheme accentWhite];
+    _progressBar.trackTintColor = [SidelioTheme cardBorder];
     [inner addArrangedSubview:_progressBar];
 
     _stageLbl = [[UILabel alloc] init];
-    _stageLbl.text = @"Pronto — Motore C++20 Sidelio attivo";
+    _stageLbl.text = @"Pronto • Sidelio C++20 v1.1.0";
     _stageLbl.font = [UIFont systemFontOfSize:12.5];
     _stageLbl.textColor = [SidelioTheme textSecondary];
     [inner addArrangedSubview:_stageLbl];
@@ -249,11 +321,13 @@
     _logView = [[UITextView alloc] init];
     _logView.translatesAutoresizingMaskIntoConstraints = NO;
     _logView.editable = NO;
-    _logView.backgroundColor = [UIColor colorWithRed:0.03 green:0.04 blue:0.08 alpha:1.0];
+    _logView.backgroundColor = [SidelioTheme bgCanvas];
     _logView.textColor = [SidelioTheme textSecondary];
     _logView.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
     _logView.layer.cornerRadius = 10;
-    [_logView.heightAnchor constraintEqualToConstant:115].active = YES;
+    _logView.layer.borderWidth = 1.0;
+    _logView.layer.borderColor = [SidelioTheme cardBorder].CGColor;
+    [_logView.heightAnchor constraintEqualToConstant:120].active = YES;
     [inner addArrangedSubview:_logView];
 
     [_stack addArrangedSubview:card];
@@ -262,58 +336,215 @@
 - (void)refreshCertSummary {
     auto &vault = [SidelioBridge shared].engine.vault();
     if (_certModeSeg.selectedSegmentIndex == 1) {
-        if (vault.certificates().empty()) {
-            _certInfoLbl.text = @"Nessun certificato Paid nel Vault. Vai in 'Certificati' per aggiungere .p12 + .mobilecert / KravaSign .zip!";
+        const auto *active = [[SidelioBridge shared] activeCertificate];
+        if (!active) {
+            _certInfoLbl.text = @"Nessun certificato Paid nel Vault. Vai in 'Certificati' per importare .p12 + .mobilecert o KravaSign .zip.";
             _certInfoLbl.textColor = [SidelioTheme amber];
         } else {
-            const auto &c = vault.certificates().front();
-            _certInfoLbl.text = [NSString stringWithFormat:@"Attivo: %s • Team %s • %d giorni rimasti",
-                                 c.label.c_str(), c.team_id.c_str(), c.days_remaining()];
+            _certInfoLbl.text = [NSString stringWithFormat:@"Attivo: %s  •  Team %s  •  %dg rimasti",
+                                 active->label.c_str(), active->team_id.c_str(), active->days_remaining()];
             _certInfoLbl.textColor = [SidelioTheme emerald];
         }
     } else {
         if (!vault.accounts().empty()) {
-            _certInfoLbl.text = [NSString stringWithFormat:@"Apple ID: %s (7 giorni • Anisette v3)",
+            _certInfoLbl.text = [NSString stringWithFormat:@"Apple ID: %s (7g • Anisette v3)",
                                  vault.accounts().front().apple_id.c_str()];
-            _certInfoLbl.textColor = [SidelioTheme cyan];
+            _certInfoLbl.textColor = [SidelioTheme textPrimary];
         } else {
-            _certInfoLbl.text = @"Configura il tuo Apple ID gratuito nella scheda 'Certificati'.";
+            _certInfoLbl.text = @"Imposta il tuo Apple ID gratuito nella scheda 'Certificati'.";
             _certInfoLbl.textColor = [SidelioTheme amber];
         }
     }
 }
 
 - (void)onEngineChanged {
-    [SidelioBridge shared].onDeviceEngineMode = _engineSeg.selectedSegmentIndex;
+    [SidelioTheme hapticLight];
+    if (_engineSeg.selectedSegmentIndex < 3) {
+        [SidelioBridge shared].onDeviceEngineMode = _engineSeg.selectedSegmentIndex;
+    }
 }
 
+- (void)presentAlertTitle:(NSString *)title message:(NSString *)msg {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+// === FIXED FILE PICKER (asCopy:YES!) ===
 - (void)onPickIpa {
+    [SidelioTheme hapticLight];
     _pickerTarget = 0;
-    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-        initForOpeningContentTypes:@[UTTypeData, UTTypeItem]];
-    picker.delegate = self;
+    UIDocumentPickerViewController *picker = [SidelioBridge makeFilePickerWithDelegate:self];
     [self presentViewController:picker animated:YES completion:nil];
 }
 
 - (void)onPickTweak {
+    [SidelioTheme hapticLight];
     _pickerTarget = 1;
-    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-        initForOpeningContentTypes:@[UTTypeData, UTTypeItem]];
-    picker.delegate = self;
+    UIDocumentPickerViewController *picker = [SidelioBridge makeFilePickerWithDelegate:self];
     [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)onPickIcon {
+    [SidelioTheme hapticLight];
+    _pickerTarget = 2;
+    UIDocumentPickerViewController *picker = [SidelioBridge makeFilePickerWithDelegate:self];
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentAtURL:(NSURL *)url {
+    if (url) [self documentPicker:controller didPickDocumentsAtURLs:@[url]];
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSURL *url = urls.firstObject;
     if (!url) return;
-    NSString *localPath = [[SidelioBridge shared] importInboxFile:url];
-    if (!localPath) return;
-    if (_pickerTarget == 0) {
-        [self loadIpaAtPath:localPath];
-    } else {
-        [_tweaks addObject:localPath];
-        [self appendLog:[NSString stringWithFormat:@"[+] Tweak in coda: %@", localPath.lastPathComponent]];
+    NSInteger target = _pickerTarget;
+    _stageLbl.text = [NSString stringWithFormat:@"Importazione %@...", url.lastPathComponent ?: @"file"];
+    [self appendLog:[NSString stringWithFormat:@"[*] Import file: %@", url.lastPathComponent ?: @"file"]];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *importErr = nil;
+        NSString *localPath = [[SidelioBridge shared] importInboxFile:url error:&importErr];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!localPath) {
+                [SidelioTheme hapticError];
+                self->_stageLbl.text = @"Errore importazione file";
+                [self appendLog:[NSString stringWithFormat:@"[-] Errore import file: %@", importErr ?: @"sconosciuto"]];
+                [self presentAlertTitle:@"Errore Importazione" message:importErr ?: @"Impossibile leggere il file selezionato."];
+                return;
+            }
+            [SidelioTheme hapticSuccess];
+            if (target == 0) {
+                [self loadIpaAtPath:localPath];
+            } else if (target == 1) {
+                [self->_tweaks addObject:localPath];
+                [self refreshTweaksLabel];
+                [self appendLog:[NSString stringWithFormat:@"[+] Tweak aggiunto: %@", localPath.lastPathComponent]];
+            } else {
+                self->_customIconPath = localPath;
+                [self refreshTweaksLabel];
+                [self appendLog:[NSString stringWithFormat:@"[+] Icona custom: %@", localPath.lastPathComponent]];
+            }
+        });
+    });
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    [self appendLog:@"[i] Selezione file annullata."];
+}
+
+- (void)refreshTweaksLabel {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (NSString *t in _tweaks) [parts addObject:[NSString stringWithFormat:@"Tweak: %@", t.lastPathComponent]];
+    if (_customIconPath.length > 0) [parts addObject:[NSString stringWithFormat:@"Icona: %@", _customIconPath.lastPathComponent]];
+    _tweaksLbl.text = parts.count > 0 ? [parts componentsJoinedByString:@"  •  "] : @"Nessun tweak o icona custom in coda";
+    _tweaksLbl.textColor = parts.count > 0 ? [SidelioTheme textPrimary] : [SidelioTheme textMuted];
+}
+
+// === BUILT-IN LOCAL IPA LIBRARY SHEET ===
+- (void)onOpenLocalLibrary {
+    [SidelioTheme hapticLight];
+    NSArray<NSString *> *ipas = [[SidelioBridge shared] listLocalIpaPaths];
+    if (ipas.count == 0) {
+        [self presentAlertTitle:@"Libreria Locale Vuota"
+                        message:@"Nessun file .ipa trovato in 'Sul mio iPhone -> Sidelio'. Seleziona un file con 'Seleziona .IPA da File' oppure copialo nella cartella Sidelio dall'app File."];
+        return;
     }
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Libreria IPA Locale"
+                                                                   message:@"Scegli un file .ipa salvato sul dispositivo"
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSString *path in ipas) {
+        NSString *title = path.lastPathComponent;
+        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *) {
+            [self loadIpaAtPath:path];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = self.view;
+    sheet.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width * 0.5, 200, 1, 1);
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+// === DIRECT IPA URL DOWNLOADER ===
+- (void)onImportFromUrl {
+    [SidelioTheme hapticLight];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Scarica IPA da URL"
+                                                                message:@"Inserisci il link diretto (.ipa) da scaricare sul dispositivo"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"https://esempio.com/app.ipa";
+        tf.keyboardType = UIKeyboardTypeURL;
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Scarica" style:UIAlertActionStyleDefault handler:^(UIAlertAction *) {
+        NSString *urlStr = ac.textFields.firstObject.text;
+        if (urlStr.length < 8) return;
+        NSString *fname = [NSURL URLWithString:urlStr].lastPathComponent;
+        if (![fname.pathExtension.lowercaseString isEqualToString:@"ipa"]) fname = @"downloaded_app.ipa";
+        NSString *dest = [[[SidelioBridge shared] importedDir] stringByAppendingPathComponent:fname];
+        self->_stageLbl.text = @"Download IPA in corso...";
+        self->_progressBar.progress = 0.05f;
+        [self appendLog:[NSString stringWithFormat:@"[*] Download: %@", urlStr]];
+        std::string cppUrl = [urlStr UTF8String];
+        std::string cppDest = [dest UTF8String];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            std::string err;
+            bool ok = sidelio::RepoStore::download_file(
+                cppUrl, cppDest,
+                [self](float p, const std::string &st) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        self->_progressBar.progress = p;
+                        self->_stageLbl.text = [NSString stringWithUTF8String:st.c_str()];
+                    });
+                }, &err);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (ok) {
+                    [SidelioTheme hapticSuccess];
+                    self->_progressBar.progress = 1.0f;
+                    [self loadIpaAtPath:dest];
+                } else {
+                    [SidelioTheme hapticError];
+                    [self appendLog:[NSString stringWithFormat:@"[-] Errore download: %s", err.c_str()]];
+                    [self presentAlertTitle:@"Download Fallito" message:[NSString stringWithUTF8String:err.c_str()]];
+                }
+            });
+        });
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+// === DEEP IPA INSPECTOR ===
+- (void)onInspectIpa {
+    if (!_hasIpa) return;
+    [SidelioTheme hapticLight];
+    NSMutableString *info = [NSMutableString string];
+    [info appendFormat:@"Nome: %s\n", _loadedIpa.display_name.c_str()];
+    [info appendFormat:@"Bundle ID: %s\n", _loadedIpa.bundle_id.c_str()];
+    [info appendFormat:@"Versione: %s (%s)\n", _loadedIpa.version.c_str(), _loadedIpa.build_number.c_str()];
+    [info appendFormat:@"Eseguibile: %s\n", _loadedIpa.executable.c_str()];
+    [info appendFormat:@"iOS Minimo: %s\n", _loadedIpa.min_ios_version.empty() ? "N/A" : _loadedIpa.min_ios_version.c_str()];
+    [info appendFormat:@"Dimensione: %.2f MB\n", (double)_loadedIpa.file_size_bytes / (1024.0 * 1024.0)];
+    [info appendFormat:@"File Sharing: %@\n", _loadedIpa.file_sharing_enabled ? @"Si" : @"No"];
+    [info appendFormat:@"Frameworks (%zu): ", _loadedIpa.frameworks.size()];
+    for (size_t i = 0; i < std::min<size_t>(_loadedIpa.frameworks.size(), 8); ++i) {
+        [info appendFormat:@"%@%s", i > 0 ? @", " : @"", _loadedIpa.frameworks[i].c_str()];
+    }
+    [info appendFormat:@"\nPlugIns (%zu): ", _loadedIpa.plugins.size()];
+    for (size_t i = 0; i < std::min<size_t>(_loadedIpa.plugins.size(), 6); ++i) {
+        [info appendFormat:@"%@%s", i > 0 ? @", " : @"", _loadedIpa.plugins[i].c_str()];
+    }
+    [self presentAlertTitle:@"Ispezione IPA" message:info];
+}
+
+- (void)onShareSignedIpa {
+    NSString *path = [SidelioBridge shared].lastSignedIpaPath;
+    if (path.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:path]) return;
+    NSURL *fileUrl = [NSURL fileURLWithPath:path];
+    UIActivityViewController *avc = [[UIActivityViewController alloc] initWithActivityItems:@[fileUrl] applicationActivities:nil];
+    avc.popoverPresentationController.sourceView = _shareSignedBtn;
+    avc.popoverPresentationController.sourceRect = _shareSignedBtn.bounds;
+    [self presentViewController:avc animated:YES completion:nil];
 }
 
 - (void)loadIpaAtPath:(NSString *)path {
@@ -321,50 +552,80 @@
     sidelio::IPAInfo info;
     std::string err;
     if (![SidelioBridge shared].engine.inspect_ipa([path UTF8String], info, &err)) {
+        [SidelioTheme hapticError];
         [self appendLog:[NSString stringWithFormat:@"[-] Errore IPA: %s", err.c_str()]];
+        [self presentAlertTitle:@"IPA non valida" message:[NSString stringWithUTF8String:err.c_str()]];
         return;
     }
+    _loadedIpa = info;
+    _hasIpa = YES;
+    _inspectBtn.hidden = NO;
     _appTitleLbl.text = [NSString stringWithUTF8String:info.display_name.c_str()];
-    _appMetaLbl.text = [NSString stringWithFormat:@"%s • v%s • %.1f MB",
+    _appMetaLbl.text = [NSString stringWithFormat:@"%s  •  v%s  •  %.1f MB",
                         info.bundle_id.c_str(), info.version.c_str(),
                         (double)info.file_size_bytes / (1024.0 * 1024.0)];
     _nameField.text = [NSString stringWithUTF8String:info.display_name.c_str()];
     _bundleField.text = [NSString stringWithUTF8String:info.bundle_id.c_str()];
+    _versionField.text = [NSString stringWithUTF8String:info.version.c_str()];
     UIImage *icon = [[SidelioBridge shared] imageFromRGBA:info.icon_rgba width:info.icon_width height:info.icon_height];
     if (icon) _appIconView.image = icon;
-    [self appendLog:[NSString stringWithFormat:@"[*] Caricata IPA: %s (%s)", info.display_name.c_str(), info.bundle_id.c_str()]];
+    _stageLbl.text = [NSString stringWithFormat:@"Caricata: %s", info.display_name.c_str()];
+    [self appendLog:[NSString stringWithFormat:@"[+] Caricata IPA: %s (%s)", info.display_name.c_str(), info.bundle_id.c_str()]];
 }
 
 - (void)appendLog:(NSString *)line {
     dispatch_async(dispatch_get_main_queue(), ^{
         self->_logView.text = [self->_logView.text stringByAppendingFormat:@"%@\n", line];
-        NSRange bottom = NSMakeRange(self->_logView.text.length - 1, 1);
-        [self->_logView scrollRangeToVisible:bottom];
+        if (self->_logView.text.length > 0) {
+            NSRange bottom = NSMakeRange(self->_logView.text.length - 1, 1);
+            [self->_logView scrollRangeToVisible:bottom];
+        }
     });
 }
 
 - (void)onStartSideload {
     if (_busy) return;
+    [self.view endEditing:YES];
     NSString *ipaPath = [SidelioBridge shared].activeIpaPath;
-    if (ipaPath.length == 0) {
-        [self appendLog:@"[!] Seleziona prima un file .ipa"];
+    if (ipaPath.length == 0 || !_hasIpa) {
+        [SidelioTheme hapticError];
+        [self presentAlertTitle:@"Nessuna IPA" message:@"Seleziona prima un file .ipa da firmare."];
         return;
     }
 
     sidelio::SideloadRequest req;
     req.ipa_path = [ipaPath UTF8String];
-    if (_nameField.text.length > 0) req.patch.custom_display_name = [_nameField.text UTF8String];
-    if (_bundleField.text.length > 0) req.patch.custom_bundle_id = [_bundleField.text UTF8String];
+    if (_nameField.text.length > 0 && ![_nameField.text isEqualToString:[NSString stringWithUTF8String:_loadedIpa.display_name.c_str()]]) {
+        req.patch.custom_display_name = [_nameField.text UTF8String];
+    }
+    if (_bundleField.text.length > 0 && ![_bundleField.text isEqualToString:[NSString stringWithUTF8String:_loadedIpa.bundle_id.c_str()]]) {
+        req.patch.custom_bundle_id = [_bundleField.text UTF8String];
+    }
+    if (_versionField.text.length > 0 && ![_versionField.text isEqualToString:[NSString stringWithUTF8String:_loadedIpa.version.c_str()]]) {
+        req.patch.custom_version = [_versionField.text UTF8String];
+    }
+    if (_customIconPath.length > 0) req.patch.custom_icon_path = [_customIconPath UTF8String];
+    req.patch.clone_app = _cloneSw.on;
     req.patch.enable_file_sharing = _fileShareSw.on;
     req.patch.remove_plugins = _removePluginsSw.on;
+    req.patch.strip_min_ios = _stripMinIosSw.on;
+    req.patch.remove_url_schemes = _removeUrlSchemesSw.on;
+    req.patch.force_ipad_fullscreen = _ipadSw.on;
     req.patch.enable_jit_entitlement = _jitSw.on;
+    req.patch.compression_level = (_compSeg.selectedSegmentIndex == 0) ? 0 : ((_compSeg.selectedSegmentIndex == 1) ? 5 : 9);
     for (NSString *t in _tweaks) req.patch.inject_tweaks.push_back([t UTF8String]);
 
     auto &vault = [SidelioBridge shared].engine.vault();
     req.use_paid_cert = (_certModeSeg.selectedSegmentIndex == 1);
-    if (req.use_paid_cert && !vault.certificates().empty()) {
-        req.cert_vault_id = vault.certificates().front().id;
-    } else if (!req.use_paid_cert) {
+    if (req.use_paid_cert) {
+        const auto *active = [[SidelioBridge shared] activeCertificate];
+        if (!active) {
+            [SidelioTheme hapticError];
+            [self presentAlertTitle:@"Certificato Mancante" message:@"Importa prima un certificato .p12 + .mobilecert nella scheda Certificati."];
+            return;
+        }
+        req.cert_vault_id = active->id;
+    } else {
         req.apple_id = ([SidelioBridge shared].pendingAppleId ?: @"").UTF8String;
         req.apple_password = ([SidelioBridge shared].pendingApplePassword ?: @"").UTF8String;
     }
@@ -376,14 +637,19 @@
         req.pairing_file_path = vault.pairing_file_path;
     } else if (eng == 1) {
         req.method = sidelio::InstallMethod::LocalHttpsOta;
-    } else {
+    } else if (eng == 2) {
         req.method = sidelio::InstallMethod::RelayServerOta;
         req.relay_server_url = vault.relay_server_url;
+    } else {
+        req.method = sidelio::InstallMethod::ExportSignedIpa;
+        NSString *outName = [NSString stringWithFormat:@"%s_signed.ipa", _loadedIpa.display_name.c_str()];
+        req.output_ipa_path = [[[SidelioBridge shared] documentsDir] stringByAppendingPathComponent:outName].UTF8String;
     }
 
     _busy = YES;
     _installBtn.enabled = NO;
-    _progressBar.progress = 0.05f;
+    _progressBar.progress = 0.04f;
+    [SidelioTheme hapticLight];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         auto twofa = [self](const std::string &prompt) -> std::string {
@@ -429,7 +695,12 @@
             self->_busy = NO;
             self->_installBtn.enabled = YES;
             if (res.success) {
+                [SidelioTheme hapticSuccess];
                 self->_progressBar.progress = 1.0f;
+                if (!res.signed_ipa_path.empty()) {
+                    [SidelioBridge shared].lastSignedIpaPath = [NSString stringWithUTF8String:res.signed_ipa_path.c_str()];
+                    self->_shareSignedBtn.hidden = NO;
+                }
                 if (!res.ota_itms_url.empty()) {
                     NSURL *itms = [NSURL URLWithString:[NSString stringWithUTF8String:res.ota_itms_url.c_str()]];
                     if (itms) {
@@ -438,7 +709,9 @@
                 }
                 [self appendLog:[NSString stringWithFormat:@"[+] Completato in %.1fs!", res.elapsed_seconds]];
             } else {
+                [SidelioTheme hapticError];
                 [self appendLog:[NSString stringWithFormat:@"[-] Errore: %s", res.error_message.c_str()]];
+                [self presentAlertTitle:@"Errore Sideload" message:[NSString stringWithUTF8String:res.error_message.c_str()]];
             }
         });
     });

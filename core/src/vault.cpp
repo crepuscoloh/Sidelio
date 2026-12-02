@@ -71,6 +71,7 @@ bool Vault::load() {
         nlohmann::json j;
         ifs >> j;
 
+        if (j.contains("active_cert_id")) active_cert_id = j["active_cert_id"].get<std::string>();
         if (j.contains("anisette_server")) anisette_server = j["anisette_server"].get<std::string>();
         if (j.contains("relay_server_url")) relay_server_url = j["relay_server_url"].get<std::string>();
         if (j.contains("pairing_file_path")) pairing_file_path = j["pairing_file_path"].get<std::string>();
@@ -78,6 +79,7 @@ bool Vault::load() {
         if (j.contains("language")) language = j["language"].get<std::string>();
         if (j.contains("auto_refresh_enabled")) auto_refresh_enabled = j["auto_refresh_enabled"].get<bool>();
         if (j.contains("client_info_mode")) client_info_mode = j["client_info_mode"].get<int>();
+        if (j.contains("default_compression")) default_compression = j["default_compression"].get<int>();
 
         certs_.clear();
         if (j.contains("certificates") && j["certificates"].is_array()) {
@@ -143,6 +145,7 @@ bool Vault::load() {
 
 bool Vault::save() const {
     nlohmann::json j;
+    j["active_cert_id"] = active_cert_id;
     j["anisette_server"] = anisette_server;
     j["relay_server_url"] = relay_server_url;
     j["pairing_file_path"] = pairing_file_path;
@@ -150,6 +153,7 @@ bool Vault::save() const {
     j["language"] = language;
     j["auto_refresh_enabled"] = auto_refresh_enabled;
     j["client_info_mode"] = client_info_mode;
+    j["default_compression"] = default_compression;
 
     nlohmann::json cj_arr = nlohmann::json::array();
     for (const auto& c : certs_) {
@@ -241,6 +245,7 @@ bool Vault::import_certificate(const std::string& label,
     if (!label.empty()) cert.label = label;
 
     certs_.push_back(cert);
+    active_cert_id = cert.id;
     out_cert = cert;
     save();
     return true;
@@ -256,7 +261,10 @@ bool Vault::import_cert_zip_bundle(const std::string& zip_path,
         return false;
     }
 
-    std::string p12_file, mp_file, pwd_file;
+    std::string p12_file, mp_file;
+    std::vector<std::string> candidate_passwords;
+    if (!fallback_password.empty()) candidate_passwords.push_back(fallback_password);
+
     for (auto it = fs::recursive_directory_iterator(tmp, fs::directory_options::skip_permission_denied, ec);
          it != fs::recursive_directory_iterator(); ++it) {
         if (!it->is_regular_file(ec)) continue;
@@ -267,11 +275,12 @@ bool Vault::import_cert_zip_bundle(const std::string& zip_path,
             p12_file = it->path().string();
         } else if ((ext == ".mobileprovision" || ext == ".mobilecert") && mp_file.empty()) {
             mp_file = it->path().string();
-        } else if (ext == ".txt" && pwd_file.empty()) {
-            std::string low = fname;
-            std::transform(low.begin(), low.end(), low.begin(), ::tolower);
-            if (low.find("pass") != std::string::npos || low.find("pwd") != std::string::npos) {
-                pwd_file = it->path().string();
+        } else if (ext == ".txt") {
+            std::ifstream pf(it->path());
+            std::string line;
+            while (std::getline(pf, line)) {
+                std::string t = trim_str(line);
+                if (!t.empty() && t.size() < 128) candidate_passwords.push_back(t);
             }
         }
     }
@@ -282,15 +291,21 @@ bool Vault::import_cert_zip_bundle(const std::string& zip_path,
         return false;
     }
 
-    std::string password = fallback_password;
-    if (password.empty() && !pwd_file.empty()) {
-        std::ifstream pf(pwd_file);
-        std::string line;
-        if (std::getline(pf, line)) password = trim_str(line);
+    // Add common provider defaults (KravaSign / MapleSign / AppleP12 / empty) as fallback candidates
+    for (const char* def : {"", "1", "123456", "kravasign", "KravaSign", "maplesign", "applep12.com"}) {
+        candidate_passwords.emplace_back(def);
     }
 
     std::string label = fs::path(zip_path).stem().string();
-    bool ok = import_certificate(label, p12_file, password, mp_file, out_cert, err);
+    std::string last_err;
+    bool ok = false;
+    for (const auto& pwd : candidate_passwords) {
+        if (import_certificate(label, p12_file, pwd, mp_file, out_cert, &last_err)) {
+            ok = true;
+            break;
+        }
+    }
+    if (!ok && err) *err = last_err;
     fs::remove_all(tmp, ec);
     return ok;
 }
@@ -301,6 +316,9 @@ bool Vault::remove_certificate(const std::string& id) {
     std::error_code ec;
     fs::remove_all(fs::path(certs_dir_) / id, ec);
     certs_.erase(it);
+    if (active_cert_id == id) {
+        active_cert_id = certs_.empty() ? "" : certs_.front().id;
+    }
     save();
     return true;
 }

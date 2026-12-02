@@ -253,6 +253,65 @@ int main() {
         CHECK(signed_bin.size() > macho.size()); // Embedded CMS SuperBlob appended!
         std::cout << "  [OK] Paid .p12 + .mobilecert import, Dylib Injection, Mach-O CMS Code Signing & IPA Repack\n";
 
+        // 3b. Test v1.1.0 features: Clone App, Strip Min iOS, Remove URL Schemes, Universal iPad, Fast Store (0), and active_cert_id persistence
+        {
+            // Persist active_cert_id and default_compression and verify reload
+            engine.vault().active_cert_id = imported.id;
+            engine.vault().default_compression = 0;
+            CHECK(engine.vault().save());
+
+            SidelioEngine engine2((tmp / "vault").string());
+            CHECK(engine2.vault().active_cert_id == imported.id);
+            CHECK(engine2.vault().default_compression == 0);
+
+            // Add CFBundleURLTypes to Info.plist to verify remove_url_schemes
+            fs::path clone_src = tmp / "clone_ipa_tree";
+            fs::path clone_app = clone_src / "Payload" / "CloneTest.app";
+            fs::create_directories(clone_app);
+            PlistDict cinfo;
+            cinfo["CFBundleIdentifier"] = PlistValue("com.example.original");
+            cinfo["CFBundleDisplayName"] = PlistValue("OriginalApp");
+            cinfo["CFBundleExecutable"] = PlistValue("CloneTest");
+            cinfo["CFBundleShortVersionString"] = PlistValue("2.0");
+            cinfo["MinimumOSVersion"] = PlistValue("17.4");
+            cinfo["CFBundleURLTypes"] = PlistValue(PlistArray{PlistValue("demo-scheme")});
+            Bytes cbinfo = Plist::to_binary(PlistValue(cinfo));
+            std::ofstream(clone_app / "Info.plist", std::ios::binary).write(
+                reinterpret_cast<const char*>(cbinfo.data()), static_cast<std::streamsize>(cbinfo.size()));
+            std::ofstream(clone_app / "CloneTest", std::ios::binary).write(
+                reinterpret_cast<const char*>(macho.data()), static_cast<std::streamsize>(macho.size()));
+
+            std::string clone_in = (tmp / "CloneIn.ipa").string();
+            CHECK(ZipArchive::create_from_directory(clone_src.string(), clone_in, 0, nullptr, &err));
+
+            SideloadRequest creq;
+            creq.ipa_path = clone_in;
+            creq.method = InstallMethod::ExportSignedIpa;
+            creq.output_ipa_path = (tmp / "CloneOut.ipa").string();
+            creq.use_paid_cert = true;
+            creq.cert_vault_id = imported.id;
+            creq.patch.clone_app = true;
+            creq.patch.strip_min_ios = true;
+            creq.patch.remove_url_schemes = true;
+            creq.patch.force_ipad_fullscreen = true;
+            creq.patch.compression_level = 0;
+
+            auto cres = engine2.execute_sideload(creq);
+            CHECK(cres.success);
+            CHECK(cres.final_bundle_id == "com.example.original.clone2");
+            CHECK(cres.final_display_name == "OriginalApp 2");
+
+            Bytes patched_plist_raw;
+            CHECK(ZipArchive::read_entry(creq.output_ipa_path, "Payload/CloneTest.app/Info.plist", patched_plist_raw, &err));
+            auto pp = Plist::parse(patched_plist_raw, &err);
+            CHECK(pp && pp->is_dict());
+            CHECK(pp->get("MinimumOSVersion")->as_string() == "14.0");
+            CHECK(!pp->contains("CFBundleURLTypes"));
+            CHECK(pp->contains("UIDeviceFamily") && pp->get("UIDeviceFamily")->as_array().size() == 2);
+            CHECK(pp->get("UIRequiresFullScreen")->as_bool() == false);
+            std::cout << "  [OK] v1.1.0 Clone App, Strip Min iOS, Remove URL Schemes, Universal iPad & Fast Store (0)\n";
+        }
+
         // 4. Test OtaRelayServer manifest & live HTTP roundtrip!
         OtaRelayServer relay;
         RelayServerConfig rcfg;

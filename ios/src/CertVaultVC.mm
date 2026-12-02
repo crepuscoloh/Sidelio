@@ -1,7 +1,7 @@
 #import "SidelioControllers.h"
 #import "SidelioBridge.h"
 #import "SidelioTheme.h"
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include "sidelio/anisette.hpp"
 
 @implementation CertVaultVC {
     UIScrollView *_scroll;
@@ -11,7 +11,9 @@
     UITextField *_appleIdField;
     UITextField *_applePassField;
     UITextField *_anisetteField;
+    UISegmentedControl *_clientModeSeg;
     UILabel *_statusLbl;
+    UILabel *_anisetteStatusLbl;
     NSString *_pickedP12Path;
     NSString *_pickedProvPath;
     NSInteger _pickMode; // 0 = ZIP bundle (KravaSign), 1 = .p12, 2 = .mobileprovision / .mobilecert
@@ -19,11 +21,13 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Certificati & ID";
-    [SidelioTheme applyAuroraBackdropToView:self.view];
+    self.title = @"Certificati";
+    [SidelioTheme applyCleanBackdropToView:self.view];
+    [SidelioTheme attachKeyboardDismissToView:self.view];
 
     _scroll = [[UIScrollView alloc] init];
     _scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    _scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     [self.view addSubview:_scroll];
     [NSLayoutConstraint activateConstraints:@[
         [_scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
@@ -39,7 +43,7 @@
     [_scroll addSubview:_stack];
     [NSLayoutConstraint activateConstraints:@[
         [_stack.topAnchor constraintEqualToAnchor:_scroll.topAnchor constant:16],
-        [_stack.bottomAnchor constraintEqualToAnchor:_scroll.bottomAnchor constant:-24],
+        [_stack.bottomAnchor constraintEqualToAnchor:_scroll.bottomAnchor constant:-28],
         [_stack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16],
         [_stack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16],
     ]];
@@ -50,8 +54,7 @@
     [self reloadVaultUI];
 }
 
-- (void)buildPaidCertCard {
-    UIView *card = [SidelioTheme makeGlassCard];
+- (UIStackView *)addInnerStackToCard:(UIView *)card {
     UIStackView *inner = [[UIStackView alloc] init];
     inner.axis = UILayoutConstraintAxisVertical;
     inner.spacing = 10;
@@ -63,24 +66,26 @@
         [inner.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
         [inner.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
     ]];
+    return inner;
+}
 
-    UILabel *hdr = [[UILabel alloc] init];
-    hdr.text = @"Certificati Paid (KravaSign / MapleSign / Dev)";
-    hdr.font = [UIFont systemFontOfSize:16 weight:UIFontWeightBold];
-    hdr.textColor = [SidelioTheme textPrimary];
-    [inner addArrangedSubview:hdr];
+- (void)buildPaidCertCard {
+    UIView *card = [SidelioTheme makeCard];
+    UIStackView *inner = [self addInnerStackToCard:card];
+
+    [inner addArrangedSubview:[SidelioTheme makeSectionHeader:@"Certificati Paid (KravaSign / MapleSign / Dev)"]];
 
     UILabel *sub = [[UILabel alloc] init];
-    sub.text = @"Importa un pacchetto .ZIP (KravaSign) oppure scegli separatamente .p12 e .mobileprovision / .mobilecert.";
+    sub.text = @"Importa uno .ZIP (rileva la password in automatico) oppure seleziona .p12 e .mobileprovision / .mobilecert.";
     sub.font = [UIFont systemFontOfSize:12.5];
     sub.textColor = [SidelioTheme textSecondary];
     sub.numberOfLines = 0;
     [inner addArrangedSubview:sub];
 
-    _p12PassField = [SidelioTheme makeTextFieldWithPlaceholder:@"Password del certificato .p12 (opzionale per ZIP)" secure:YES];
+    _p12PassField = [SidelioTheme makeTextFieldWithPlaceholder:@"Password .p12 (opzionale per ZIP)" secure:YES];
     [inner addArrangedSubview:_p12PassField];
 
-    UIButton *zipBtn = [SidelioTheme makeAuroraButtonWithTitle:@"Auto-Import .ZIP (KravaSign / Cert Bundle)"];
+    UIButton *zipBtn = [SidelioTheme makePrimaryButtonWithTitle:@"Importa .ZIP (KravaSign Auto-Import)"];
     [zipBtn addTarget:self action:@selector(onImportZip) forControlEvents:UIControlEventTouchUpInside];
     [inner addArrangedSubview:zipBtn];
 
@@ -89,21 +94,21 @@
     row.distribution = UIStackViewDistributionFillEqually;
     row.spacing = 8;
 
-    UIButton *p12Btn = [SidelioTheme makeGlassButtonWithTitle:@"Scegli .p12"];
+    UIButton *p12Btn = [SidelioTheme makeSecondaryButtonWithTitle:@"Scegli .p12"];
     [p12Btn addTarget:self action:@selector(onPickP12) forControlEvents:UIControlEventTouchUpInside];
-    UIButton *provBtn = [SidelioTheme makeGlassButtonWithTitle:@"Scegli .mobilecert"];
+    UIButton *provBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"Scegli .mobilecert"];
     [provBtn addTarget:self action:@selector(onPickProv) forControlEvents:UIControlEventTouchUpInside];
     [row addArrangedSubview:p12Btn];
     [row addArrangedSubview:provBtn];
     [inner addArrangedSubview:row];
 
-    UIButton *saveBtn = [SidelioTheme makeGlassButtonWithTitle:@"Salva .p12 + .mobilecert nel Vault"];
+    UIButton *saveBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"Salva .p12 + .mobilecert nel Vault"];
     [saveBtn addTarget:self action:@selector(onSaveManualCert) forControlEvents:UIControlEventTouchUpInside];
     [inner addArrangedSubview:saveBtn];
 
     _statusLbl = [[UILabel alloc] init];
     _statusLbl.font = [UIFont systemFontOfSize:12.5];
-    _statusLbl.textColor = [SidelioTheme cyan];
+    _statusLbl.textColor = [SidelioTheme textSecondary];
     _statusLbl.numberOfLines = 0;
     [inner addArrangedSubview:_statusLbl];
 
@@ -111,24 +116,10 @@
 }
 
 - (void)buildVaultListCard {
-    UIView *card = [SidelioTheme makeGlassCard];
-    UIStackView *inner = [[UIStackView alloc] init];
-    inner.axis = UILayoutConstraintAxisVertical;
-    inner.spacing = 10;
-    inner.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:inner];
-    [NSLayoutConstraint activateConstraints:@[
-        [inner.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
-        [inner.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
-        [inner.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
-        [inner.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
-    ]];
+    UIView *card = [SidelioTheme makeCard];
+    UIStackView *inner = [self addInnerStackToCard:card];
 
-    UILabel *hdr = [[UILabel alloc] init];
-    hdr.text = @"Certificati nel Vault";
-    hdr.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
-    hdr.textColor = [SidelioTheme textPrimary];
-    [inner addArrangedSubview:hdr];
+    [inner addArrangedSubview:[SidelioTheme makeSectionHeader:@"Vault Certificati"]];
 
     _certsListStack = [[UIStackView alloc] init];
     _certsListStack.axis = UILayoutConstraintAxisVertical;
@@ -139,37 +130,51 @@
 }
 
 - (void)buildFreeAppleIdCard {
-    UIView *card = [SidelioTheme makeGlassCard];
-    UIStackView *inner = [[UIStackView alloc] init];
-    inner.axis = UILayoutConstraintAxisVertical;
-    inner.spacing = 10;
-    inner.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:inner];
-    [NSLayoutConstraint activateConstraints:@[
-        [inner.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
-        [inner.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
-        [inner.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
-        [inner.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
-    ]];
+    UIView *card = [SidelioTheme makeCard];
+    UIStackView *inner = [self addInnerStackToCard:card];
 
-    UILabel *hdr = [[UILabel alloc] init];
-    hdr.text = @"Account Apple ID Gratuito (7 Giorni)";
-    hdr.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
-    hdr.textColor = [SidelioTheme textPrimary];
-    [inner addArrangedSubview:hdr];
+    [inner addArrangedSubview:[SidelioTheme makeSectionHeader:@"Apple ID Gratuito (7 Giorni) & Anisette v3"]];
 
     _appleIdField = [SidelioTheme makeTextFieldWithPlaceholder:@"Apple ID (email@icloud.com)" secure:NO];
     _applePassField = [SidelioTheme makeTextFieldWithPlaceholder:@"Password Apple ID" secure:YES];
     _anisetteField = [SidelioTheme makeTextFieldWithPlaceholder:@"Server Anisette v3" secure:NO];
-    _anisetteField.text = [NSString stringWithUTF8String:[SidelioBridge shared].engine.vault().anisette_server.c_str()];
+    auto &vault = [SidelioBridge shared].engine.vault();
+    if (!vault.accounts().empty()) {
+        _appleIdField.text = [NSString stringWithUTF8String:vault.accounts().front().apple_id.c_str()];
+    }
+    _anisetteField.text = [NSString stringWithUTF8String:vault.anisette_server.c_str()];
 
     [inner addArrangedSubview:_appleIdField];
     [inner addArrangedSubview:_applePassField];
     [inner addArrangedSubview:_anisetteField];
 
-    UIButton *saveAccBtn = [SidelioTheme makeGlassButtonWithTitle:@"Salva Credenziali & Anisette"];
+    _clientModeSeg = [[UISegmentedControl alloc] initWithItems:@[@"Windows iCloud (-80045 Fix)", @"macOS Xcode"]];
+    _clientModeSeg.selectedSegmentIndex = vault.client_info_mode == 1 ? 1 : 0;
+    _clientModeSeg.selectedSegmentTintColor = [SidelioTheme cardElevated];
+    [_clientModeSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: [SidelioTheme textSecondary]} forState:UIControlStateNormal];
+    [_clientModeSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: [SidelioTheme textPrimary]} forState:UIControlStateSelected];
+    [inner addArrangedSubview:_clientModeSeg];
+
+    UIStackView *btnRow = [[UIStackView alloc] init];
+    btnRow.axis = UILayoutConstraintAxisHorizontal;
+    btnRow.distribution = UIStackViewDistributionFillEqually;
+    btnRow.spacing = 8;
+
+    UIButton *saveAccBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"Salva Impostazioni"];
     [saveAccBtn addTarget:self action:@selector(onSaveAppleId) forControlEvents:UIControlEventTouchUpInside];
-    [inner addArrangedSubview:saveAccBtn];
+
+    UIButton *testAniBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"Test Anisette"];
+    [testAniBtn addTarget:self action:@selector(onTestAnisette) forControlEvents:UIControlEventTouchUpInside];
+
+    [btnRow addArrangedSubview:saveAccBtn];
+    [btnRow addArrangedSubview:testAniBtn];
+    [inner addArrangedSubview:btnRow];
+
+    _anisetteStatusLbl = [[UILabel alloc] init];
+    _anisetteStatusLbl.font = [UIFont systemFontOfSize:12];
+    _anisetteStatusLbl.textColor = [SidelioTheme textMuted];
+    _anisetteStatusLbl.numberOfLines = 0;
+    [inner addArrangedSubview:_anisetteStatusLbl];
 
     [_stack addArrangedSubview:card];
 }
@@ -179,18 +184,23 @@
         [_certsListStack removeArrangedSubview:v];
         [v removeFromSuperview];
     }
-    const auto &certs = [SidelioBridge shared].engine.vault().certificates();
+    auto &vault = [SidelioBridge shared].engine.vault();
+    const auto &certs = vault.certificates();
     if (certs.empty()) {
         UILabel *empty = [[UILabel alloc] init];
-        empty.text = @"Nessun certificato importato.";
+        empty.text = @"Nessun certificato importato. Importa il tuo KravaSign .zip o .p12 + .mobilecert sopra.";
         empty.font = [UIFont systemFontOfSize:13];
-        empty.textColor = [SidelioTheme textSecondary];
+        empty.textColor = [SidelioTheme textMuted];
+        empty.numberOfLines = 0;
         [_certsListStack addArrangedSubview:empty];
         return;
     }
+
+    const auto *active = [[SidelioBridge shared] activeCertificate];
     for (size_t i = 0; i < certs.size(); ++i) {
         const auto &c = certs[i];
-        UIView *rowCard = [SidelioTheme makeGlassCard];
+        BOOL isActive = (active && active->id == c.id);
+        UIView *rowCard = isActive ? [SidelioTheme makeElevatedCard] : [SidelioTheme makeCard];
         UIStackView *v = [[UIStackView alloc] init];
         v.axis = UILayoutConstraintAxisVertical;
         v.spacing = 6;
@@ -203,47 +213,69 @@
             [v.trailingAnchor constraintEqualToAnchor:rowCard.trailingAnchor constant:-12],
         ]];
 
+        UIStackView *headRow = [[UIStackView alloc] init];
+        headRow.axis = UILayoutConstraintAxisHorizontal;
+        headRow.alignment = UIStackViewAlignmentCenter;
+        headRow.spacing = 8;
+
         UILabel *t = [[UILabel alloc] init];
         t.text = [NSString stringWithUTF8String:c.label.c_str()];
         t.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
         t.textColor = [SidelioTheme textPrimary];
-        [v addArrangedSubview:t];
+        [headRow addArrangedSubview:t];
+
+        if (isActive) {
+            UILabel *badge = [SidelioTheme makeBadgeWithText:@"ATTIVO" bg:[SidelioTheme accentWhite] fg:[SidelioTheme bgCanvas]];
+            [headRow addArrangedSubview:badge];
+        }
+        [v addArrangedSubview:headRow];
 
         UILabel *m = [[UILabel alloc] init];
-        m.text = [NSString stringWithFormat:@"Team: %s • %d giorni • OCSP: %s",
+        m.text = [NSString stringWithFormat:@"Team: %s  •  %d giorni  •  OCSP: %s",
                   c.team_id.c_str(), c.days_remaining(),
                   c.ocsp_status == sidelio::OcspStatus::Good ? "VALIDO" :
                   (c.ocsp_status == sidelio::OcspStatus::Revoked ? "REVOCATO" : "Non verificato")];
         m.font = [UIFont systemFontOfSize:12];
-        m.textColor = c.ocsp_status == sidelio::OcspStatus::Revoked ? [SidelioTheme rose] : [SidelioTheme cyan];
+        m.textColor = c.ocsp_status == sidelio::OcspStatus::Good ? [SidelioTheme emerald] :
+                      (c.ocsp_status == sidelio::OcspStatus::Revoked ? [SidelioTheme rose] : [SidelioTheme textSecondary]);
         [v addArrangedSubview:m];
 
         UIStackView *btns = [[UIStackView alloc] init];
         btns.axis = UILayoutConstraintAxisHorizontal;
-        btns.spacing = 8;
+        btns.spacing = 6;
         btns.distribution = UIStackViewDistributionFillEqually;
 
-        UIButton *ocspBtn = [SidelioTheme makeGlassButtonWithTitle:@"Verifica OCSP"];
+        if (!isActive) {
+            UIButton *useBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"Attiva"];
+            useBtn.tag = (NSInteger)i;
+            [useBtn addTarget:self action:@selector(onActivateCert:) forControlEvents:UIControlEventTouchUpInside];
+            [btns addArrangedSubview:useBtn];
+        }
+
+        UIButton *infoBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"Dettagli"];
+        infoBtn.tag = (NSInteger)i;
+        [infoBtn addTarget:self action:@selector(onInspectCert:) forControlEvents:UIControlEventTouchUpInside];
+        [btns addArrangedSubview:infoBtn];
+
+        UIButton *ocspBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"OCSP"];
         ocspBtn.tag = (NSInteger)i;
         [ocspBtn addTarget:self action:@selector(onCheckOcsp:) forControlEvents:UIControlEventTouchUpInside];
+        [btns addArrangedSubview:ocspBtn];
 
-        UIButton *delBtn = [SidelioTheme makeGlassButtonWithTitle:@"Elimina"];
+        UIButton *delBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"Elimina"];
         delBtn.tag = (NSInteger)i;
         [delBtn setTitleColor:[SidelioTheme rose] forState:UIControlStateNormal];
         [delBtn addTarget:self action:@selector(onDeleteCert:) forControlEvents:UIControlEventTouchUpInside];
-
-        [btns addArrangedSubview:ocspBtn];
         [btns addArrangedSubview:delBtn];
-        [v addArrangedSubview:btns];
 
+        [v addArrangedSubview:btns];
         [_certsListStack addArrangedSubview:rowCard];
     }
 }
 
 - (void)presentFilePicker {
-    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-        initForOpeningContentTypes:@[UTTypeData, UTTypeItem]];
-    picker.delegate = self;
+    [SidelioTheme hapticLight];
+    UIDocumentPickerViewController *picker = [SidelioBridge makeFilePickerWithDelegate:self];
     [self presentViewController:picker animated:YES completion:nil];
 }
 
@@ -251,37 +283,53 @@
 - (void)onPickP12   { _pickMode = 1; [self presentFilePicker]; }
 - (void)onPickProv  { _pickMode = 2; [self presentFilePicker]; }
 
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentAtURL:(NSURL *)url {
+    if (url) [self documentPicker:controller didPickDocumentsAtURLs:@[url]];
+}
+
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSURL *url = urls.firstObject;
     if (!url) return;
-    NSString *localPath = [[SidelioBridge shared] importInboxFile:url];
-    if (!localPath) return;
+    NSString *importErr = nil;
+    NSString *localPath = [[SidelioBridge shared] importInboxFile:url error:&importErr];
+    if (!localPath) {
+        [SidelioTheme hapticError];
+        _statusLbl.text = importErr ?: @"Errore lettura file";
+        _statusLbl.textColor = [SidelioTheme rose];
+        return;
+    }
 
     if (_pickMode == 0) {
         sidelio::SigningCertificate out;
         std::string err;
         std::string pass = (_p12PassField.text ?: @"").UTF8String;
         if ([SidelioBridge shared].engine.vault().import_cert_zip_bundle([localPath UTF8String], pass, out, &err)) {
+            [SidelioTheme hapticSuccess];
             _statusLbl.text = [NSString stringWithFormat:@"Importato %s (Team %s, %dg)!", out.label.c_str(), out.team_id.c_str(), out.days_remaining()];
             _statusLbl.textColor = [SidelioTheme emerald];
             [self reloadVaultUI];
         } else {
+            [SidelioTheme hapticError];
             _statusLbl.text = [NSString stringWithUTF8String:err.c_str()];
             _statusLbl.textColor = [SidelioTheme rose];
         }
     } else if (_pickMode == 1) {
+        [SidelioTheme hapticSuccess];
         _pickedP12Path = localPath;
         _statusLbl.text = [NSString stringWithFormat:@".p12 selezionato: %@", localPath.lastPathComponent];
-        _statusLbl.textColor = [SidelioTheme cyan];
+        _statusLbl.textColor = [SidelioTheme textPrimary];
     } else {
+        [SidelioTheme hapticSuccess];
         _pickedProvPath = localPath;
         _statusLbl.text = [NSString stringWithFormat:@"Profilo selezionato: %@", localPath.lastPathComponent];
-        _statusLbl.textColor = [SidelioTheme cyan];
+        _statusLbl.textColor = [SidelioTheme textPrimary];
     }
 }
 
 - (void)onSaveManualCert {
+    [self.view endEditing:YES];
     if (!_pickedP12Path || !_pickedProvPath) {
+        [SidelioTheme hapticError];
         _statusLbl.text = @"Seleziona sia il file .p12 che il file .mobileprovision / .mobilecert!";
         _statusLbl.textColor = [SidelioTheme amber];
         return;
@@ -290,23 +338,53 @@
     std::string err;
     std::string pass = (_p12PassField.text ?: @"").UTF8String;
     if ([SidelioBridge shared].engine.vault().import_certificate("", [_pickedP12Path UTF8String], pass, [_pickedProvPath UTF8String], out, &err)) {
-        _statusLbl.text = [NSString stringWithFormat:@"Certificato salvato: %s (%dg)!", out.label.c_str(), out.days_remaining()];
+        [SidelioTheme hapticSuccess];
+        _statusLbl.text = [NSString stringWithFormat:@"Salvato: %s (Team %s, %dg)!", out.label.c_str(), out.team_id.c_str(), out.days_remaining()];
         _statusLbl.textColor = [SidelioTheme emerald];
         [self reloadVaultUI];
     } else {
+        [SidelioTheme hapticError];
         _statusLbl.text = [NSString stringWithUTF8String:err.c_str()];
         _statusLbl.textColor = [SidelioTheme rose];
     }
+}
+
+- (void)onActivateCert:(UIButton *)sender {
+    auto &vault = [SidelioBridge shared].engine.vault();
+    if (sender.tag < 0 || (size_t)sender.tag >= vault.certificates().size()) return;
+    vault.active_cert_id = vault.certificates()[sender.tag].id;
+    vault.save();
+    [SidelioTheme hapticSuccess];
+    [self reloadVaultUI];
+}
+
+- (void)onInspectCert:(UIButton *)sender {
+    const auto &certs = [SidelioBridge shared].engine.vault().certificates();
+    if (sender.tag < 0 || (size_t)sender.tag >= certs.size()) return;
+    const auto &c = certs[sender.tag];
+    NSString *msg = [NSString stringWithFormat:
+                     @"CN: %s\nOrg: %s\nTeam ID: %s\nSeriale: %s\nSHA-1: %s\nProfilo: %s\nApp ID: %s\nDispositivi: %@\nGiorni rimasti: %d\nOCSP: %s",
+                     c.common_name.c_str(), c.organization.c_str(), c.team_id.c_str(),
+                     c.serial_hex.c_str(), c.sha1_fingerprint.c_str(),
+                     c.profile.name.c_str(), c.profile.application_identifier.c_str(),
+                     c.profile.provisions_all_devices ? @"Tutti (Enterprise)" : [NSString stringWithFormat:@"%zu UDID", c.profile.provisioned_devices.size()],
+                     c.days_remaining(),
+                     c.ocsp_detail.empty() ? "Non verificato" : c.ocsp_detail.c_str()];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Dettagli Certificato" message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)onCheckOcsp:(UIButton *)sender {
     const auto &certs = [SidelioBridge shared].engine.vault().certificates();
     if (sender.tag < 0 || (size_t)sender.tag >= certs.size()) return;
     std::string cid = certs[sender.tag].id;
-    _statusLbl.text = @"Verifica OCSP su server Apple in corso...";
+    _statusLbl.text = @"Verifica OCSP su Apple in corso...";
+    _statusLbl.textColor = [SidelioTheme textSecondary];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         auto st = [SidelioBridge shared].engine.vault().refresh_ocsp_status(cid);
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (st == sidelio::OcspStatus::Good) [SidelioTheme hapticSuccess]; else [SidelioTheme hapticError];
             self->_statusLbl.text = (st == sidelio::OcspStatus::Good) ? @"OCSP Apple: VALIDO!" :
                                     (st == sidelio::OcspStatus::Revoked ? @"OCSP Apple: REVOCATO!" : @"OCSP: Stato sconosciuto");
             self->_statusLbl.textColor = (st == sidelio::OcspStatus::Good) ? [SidelioTheme emerald] : [SidelioTheme rose];
@@ -319,14 +397,17 @@
     const auto &certs = [SidelioBridge shared].engine.vault().certificates();
     if (sender.tag < 0 || (size_t)sender.tag >= certs.size()) return;
     [SidelioBridge shared].engine.vault().remove_certificate(certs[sender.tag].id);
+    [SidelioTheme hapticLight];
     [self reloadVaultUI];
 }
 
 - (void)onSaveAppleId {
+    [self.view endEditing:YES];
     [SidelioBridge shared].pendingAppleId = _appleIdField.text;
     [SidelioBridge shared].pendingApplePassword = _applePassField.text;
     auto &vault = [SidelioBridge shared].engine.vault();
     if (_anisetteField.text.length > 0) vault.anisette_server = [_anisetteField.text UTF8String];
+    vault.client_info_mode = (int)_clientModeSeg.selectedSegmentIndex;
     if (_appleIdField.text.length > 0) {
         sidelio::AppleAccount acc;
         acc.apple_id = [_appleIdField.text UTF8String];
@@ -334,8 +415,24 @@
         vault.upsert_account(acc);
     }
     vault.save();
-    _statusLbl.text = @"Credenziali Apple ID e Anisette v3 salvate!";
-    _statusLbl.textColor = [SidelioTheme emerald];
+    [SidelioTheme hapticSuccess];
+    _anisetteStatusLbl.text = @"Impostazioni Apple ID & Anisette salvate!";
+    _anisetteStatusLbl.textColor = [SidelioTheme emerald];
+}
+
+- (void)onTestAnisette {
+    [self.view endEditing:YES];
+    std::string url = (_anisetteField.text ?: @"").UTF8String;
+    _anisetteStatusLbl.text = @"Test latenza Anisette v3...";
+    _anisetteStatusLbl.textColor = [SidelioTheme textSecondary];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        auto st = sidelio::AnisetteClient::test_server(url);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_anisetteStatusLbl.text = [NSString stringWithFormat:@"%@ (%d ms) — %s",
+                                             st.online ? @"ONLINE" : @"OFFLINE", st.latency_ms, st.detail.c_str()];
+            self->_anisetteStatusLbl.textColor = st.online ? [SidelioTheme emerald] : [SidelioTheme rose];
+        });
+    });
 }
 
 @end
