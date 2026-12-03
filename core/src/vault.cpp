@@ -280,7 +280,14 @@ bool Vault::import_cert_zip_bundle(const std::string& zip_path,
             std::string line;
             while (std::getline(pf, line)) {
                 std::string t = trim_str(line);
-                if (!t.empty() && t.size() < 128) candidate_passwords.push_back(t);
+                if (!t.empty() && t.size() < 128) {
+                    candidate_passwords.push_back(t);
+                    auto colon = t.find(':');
+                    if (colon != std::string::npos && colon + 1 < t.size()) {
+                        std::string rhs = trim_str(t.substr(colon + 1));
+                        if (!rhs.empty()) candidate_passwords.push_back(rhs);
+                    }
+                }
             }
         }
     }

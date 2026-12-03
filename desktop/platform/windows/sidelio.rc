@@ -1,8 +1,8 @@
 IDI_ICON1 ICON "../../../assets/sidelio_icon.ico"
 
 1 VERSIONINFO
- FILEVERSION 1,1,0,0
- PRODUCTVERSION 1,1,0,0
+ FILEVERSION 1,1,1,0
+ PRODUCTVERSION 1,1,1,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -15,11 +15,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "crepuscolo"
             VALUE "FileDescription", "Sidelio - Next-Gen C++20 iOS Sideloading Studio"
-            VALUE "FileVersion", "1.1.0.0"
+            VALUE "FileVersion", "1.1.1.0"
             VALUE "InternalName", "Sidelio"
             VALUE "OriginalFilename", "Sidelio.exe"
             VALUE "ProductName", "Sidelio"
-            VALUE "ProductVersion", "1.1.0.0"
+            VALUE "ProductVersion", "1.1.1.0"
         END
     END
     BLOCK "VarFileInfo"

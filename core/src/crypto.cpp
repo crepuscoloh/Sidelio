@@ -16,6 +16,7 @@
 #include <openssl/ocsp.h>
 #include <openssl/pem.h>
 #include <openssl/pkcs12.h>
+#include <openssl/provider.h>
 #include <openssl/rand.h>
 #include <openssl/rsa.h>
 #include <openssl/sha.h>
@@ -27,8 +28,18 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <sstream>
+
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#elif defined(__linux__)
+#include <unistd.h>
+#endif
 
 namespace sidelio {
 
@@ -46,6 +57,56 @@ bool SigningCertificate::is_expired() const {
 }
 
 namespace {
+
+// Load BOTH OpenSSL 3 "default" and "legacy" providers once per process.
+// Required for Apple Keychain / KravaSign / MapleSign .p12 files encrypted with RC2-40-CBC / PBE-SHA1-RC2-40!
+void ensure_openssl_providers() {
+    static std::once_flag once;
+    static OSSL_PROVIDER* g_default = nullptr;
+    static OSSL_PROVIDER* g_legacy = nullptr;
+    std::call_once(once, []() {
+        g_default = OSSL_PROVIDER_load(nullptr, "default");
+        g_legacy = OSSL_PROVIDER_load(nullptr, "legacy");
+        if (!g_legacy) {
+            std::error_code ec;
+            std::filesystem::path exe_dir;
+#if defined(_WIN32)
+            char buf[MAX_PATH]{};
+            DWORD len = GetModuleFileNameA(nullptr, buf, MAX_PATH);
+            if (len > 0) exe_dir = std::filesystem::path(buf).parent_path();
+#elif defined(__APPLE__)
+            uint32_t sz = 0;
+            _NSGetExecutablePath(nullptr, &sz);
+            if (sz > 0) {
+                std::string buf(sz, '\0');
+                if (_NSGetExecutablePath(buf.data(), &sz) == 0) {
+                    exe_dir = std::filesystem::path(buf.c_str()).parent_path();
+                }
+            }
+#elif defined(__linux__)
+            char buf[4096]{};
+            ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+            if (len > 0) exe_dir = std::filesystem::path(std::string(buf, static_cast<size_t>(len))).parent_path();
+#endif
+            std::vector<std::filesystem::path> search_dirs;
+            if (!exe_dir.empty()) {
+                search_dirs.push_back(exe_dir);
+                search_dirs.push_back(exe_dir / "ossl-modules");
+                search_dirs.push_back(exe_dir / ".." / "Frameworks" / "ossl-modules");
+                search_dirs.push_back(exe_dir / ".." / "Frameworks");
+            }
+            for (const auto& d : search_dirs) {
+                if (std::filesystem::exists(d, ec)) {
+                    OSSL_PROVIDER_set_default_search_path(nullptr, d.string().c_str());
+                    ERR_clear_error();
+                    g_legacy = OSSL_PROVIDER_load(nullptr, "legacy");
+                    if (g_legacy) break;
+                }
+            }
+        }
+        ERR_clear_error();
+    });
+}
 
 std::string openssl_last_error() {
     unsigned long code = ERR_get_error();
@@ -390,6 +451,9 @@ bool Crypto::parse_p12(const Bytes& p12_bytes,
                        const std::string& password,
                        SigningCertificate& out_cert,
                        std::string* err) {
+    ensure_openssl_providers();
+    ERR_clear_error();
+
     if (p12_bytes.empty()) {
         if (err) *err = "Empty .p12 certificate data";
         return false;
@@ -406,10 +470,34 @@ bool Crypto::parse_p12(const Bytes& p12_bytes,
     X509* cert = nullptr;
     STACK_OF(X509)* ca = nullptr;
 
-    // Try provided password; if empty, also try nullptr (common with some Apple/KravaSign p12s)
-    int ok = PKCS12_parse(p12, password.c_str(), &pkey, &cert, &ca);
+    auto try_parse = [&](const char* pass_ptr) -> bool {
+        if (pkey) { EVP_PKEY_free(pkey); pkey = nullptr; }
+        if (cert) { X509_free(cert); cert = nullptr; }
+        if (ca)   { sk_X509_pop_free(ca, X509_free); ca = nullptr; }
+        ERR_clear_error();
+        return PKCS12_parse(p12, pass_ptr, &pkey, &cert, &ca) == 1 && cert != nullptr && pkey != nullptr;
+    };
+
+    // Try provided password; if empty, also try nullptr (common with Apple/KravaSign p12s);
+    // if non-empty with stray whitespace/newlines, also retry trimmed.
+    bool ok = try_parse(password.c_str());
     if (!ok && password.empty()) {
-        ok = PKCS12_parse(p12, nullptr, &pkey, &cert, &ca);
+        ok = try_parse(nullptr);
+    }
+    if (!ok && !password.empty()) {
+        std::string trimmed = password;
+        while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t' || trimmed.back() == '\r' || trimmed.back() == '\n')) {
+            trimmed.pop_back();
+        }
+        size_t s = 0;
+        while (s < trimmed.size() && (trimmed[s] == ' ' || trimmed[s] == '\t' || trimmed[s] == '\r' || trimmed[s] == '\n')) {
+            ++s;
+        }
+        trimmed = trimmed.substr(s);
+        if (trimmed != password) {
+            ok = try_parse(trimmed.c_str());
+            if (!ok && trimmed.empty()) ok = try_parse(nullptr);
+        }
     }
     PKCS12_free(p12);
     if (!ok || !cert || !pkey) {
@@ -617,6 +705,8 @@ bool Crypto::build_p12(const Bytes& cert_der,
                        const std::string& friendly_name,
                        Bytes& out_p12,
                        std::string* err) {
+    ensure_openssl_providers();
+    ERR_clear_error();
     const unsigned char* cp = cert_der.data();
     X509* cert = d2i_X509(nullptr, &cp, static_cast<long>(cert_der.size()));
     BIO* kbio = BIO_new_mem_buf(key_pem.data(), static_cast<int>(key_pem.size()));

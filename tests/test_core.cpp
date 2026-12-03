@@ -167,6 +167,48 @@ int main() {
         std::cout << "  [OK] SRP-6a KDF & RSA-2048 CSR generation\n";
     }
 
+    // 2b. Test Legacy Apple/KravaSign RC2-40-CBC + 3DES PKCS#12 decryption (verifies OpenSSL 3 legacy provider!)
+    {
+        SelfSignedTlsCert tls;
+        CHECK(Crypto::generate_self_signed_tls("Apple Distribution: Legacy RC2 Test (LEGACY01)", {}, tls));
+        BIO* cbio = BIO_new_mem_buf(tls.cert_pem.data(), static_cast<int>(tls.cert_pem.size()));
+        X509* x = PEM_read_bio_X509(cbio, nullptr, nullptr, nullptr);
+        BIO_free(cbio);
+        BIO* kbio = BIO_new_mem_buf(tls.key_pem.data(), static_cast<int>(tls.key_pem.size()));
+        EVP_PKEY* pkey = PEM_read_bio_PrivateKey(kbio, nullptr, nullptr, nullptr);
+        BIO_free(kbio);
+        CHECK(x != nullptr && pkey != nullptr);
+
+        // Ensure Crypto's OpenSSL 3 legacy provider is loaded before creating & parsing an RC2-40-CBC PKCS#12!
+        SigningCertificate warmup;
+        Crypto::parse_p12({}, "", warmup, nullptr);
+
+        PKCS12* legacy_p12 = PKCS12_create("kravasign", "Legacy Apple Keychain Cert", pkey, x, nullptr,
+                                           NID_pbe_WithSHA1And3_Key_TripleDES_CBC,
+                                           NID_pbe_WithSHA1And40BitRC2_CBC, 2048, 1, 0);
+        X509_free(x);
+        EVP_PKEY_free(pkey);
+        CHECK(legacy_p12 != nullptr);
+
+        BIO* obio = BIO_new(BIO_s_mem());
+        i2d_PKCS12_bio(obio, legacy_p12);
+        PKCS12_free(legacy_p12);
+        BUF_MEM* bptr = nullptr;
+        BIO_get_mem_ptr(obio, &bptr);
+        Bytes legacy_bytes(reinterpret_cast<uint8_t*>(bptr->data), reinterpret_cast<uint8_t*>(bptr->data) + bptr->length);
+        BIO_free(obio);
+
+        SigningCertificate parsed_legacy;
+        std::string lerr;
+        if (!Crypto::parse_p12(legacy_bytes, "kravasign", parsed_legacy, &lerr)) {
+            std::cerr << "Legacy RC2-40-CBC .p12 parse failed: " << lerr << "\n";
+            return 1;
+        }
+        CHECK(parsed_legacy.common_name.find("Legacy RC2 Test") != std::string::npos);
+        CHECK(!parsed_legacy.key_pem.empty() && !parsed_legacy.cert_der.empty());
+        std::cout << "  [OK] Legacy RC2-40-CBC / 3DES PKCS#12 (.p12) decryption via OpenSSL 3 legacy provider\n";
+    }
+
     // 3. Test Paid Cert (.p12 + .mobilecert), Mach-O Dylib Injection, Mach-O CMS Code Signing, IPA Patch & Repack!
     {
         std::string p12_path, prov_path;

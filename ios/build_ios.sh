@@ -5,7 +5,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="${1:-$ROOT_DIR/build_ios}"
-OUT_IPA="${2:-$ROOT_DIR/Sidelio-v1.1.0-iOS-OnDevice.ipa}"
+OUT_IPA="${2:-$ROOT_DIR/Sidelio-v1.1.1-iOS-OnDevice.ipa}"
 OPENSSL_VER="3.3.2"
 
 mkdir -p "$BUILD_DIR"
@@ -14,9 +14,10 @@ CC="$(xcrun --sdk iphoneos --find clang)"
 CXX="$(xcrun --sdk iphoneos --find clang++)"
 AR="$(xcrun --sdk iphoneos --find ar)"
 
-echo "=== [1/4] Building static OpenSSL $OPENSSL_VER for arm64-apple-ios ==="
+echo "=== [1/4] Building static OpenSSL $OPENSSL_VER (with built-in legacy provider) for arm64-apple-ios ==="
 OPENSSL_PREFIX="$BUILD_DIR/openssl_ios"
-if [ ! -f "$OPENSSL_PREFIX/lib/libcrypto.a" ]; then
+if [ ! -f "$OPENSSL_PREFIX/lib/libcrypto.a" ] || ! nm "$OPENSSL_PREFIX/lib/libcrypto.a" 2>/dev/null | grep -q ossl_legacy_provider_init; then
+    rm -rf "$OPENSSL_PREFIX"
     cd "$BUILD_DIR"
     if [ ! -d "openssl-$OPENSSL_VER" ]; then
         curl -fsSL "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VER/openssl-$OPENSSL_VER.tar.gz" -o openssl.tar.gz
@@ -25,11 +26,18 @@ if [ ! -f "$OPENSSL_PREFIX/lib/libcrypto.a" ]; then
     cd "openssl-$OPENSSL_VER"
     (
         unset CC CXX AR
-        ./Configure ios64-xcrun no-shared no-tests no-ui-console -miphoneos-version-min=15.0 --prefix="$OPENSSL_PREFIX"
+        make distclean >/dev/null 2>&1 || true
+        # CRITICAL: Both `no-shared` AND `no-module` are required so OpenSSL 3 compiles
+        # the `legacy` provider (RC2-40-CBC / 3DES / RC4 for Apple & KravaSign .p12 files)
+        # directly as a static built-in inside libcrypto.a!
+        ./Configure ios64-xcrun no-shared no-module no-tests no-ui-console -miphoneos-version-min=15.0 --prefix="$OPENSSL_PREFIX"
         make -j"$(sysctl -n hw.ncpu)" build_libs
         make install_dev
     )
 fi
+echo "Verifying built-in legacy provider symbol inside libcrypto.a..."
+nm "$OPENSSL_PREFIX/lib/libcrypto.a" | grep -q ossl_legacy_provider_init
+echo "  [OK] ossl_legacy_provider_init present in static libcrypto.a!"
 
 echo "=== [2/4] Compiling miniz & C++20 sidelio_core for arm64-apple-ios ==="
 OBJ_DIR="$BUILD_DIR/obj"

@@ -313,7 +313,7 @@
     [inner addArrangedSubview:_progressBar];
 
     _stageLbl = [[UILabel alloc] init];
-    _stageLbl.text = @"Pronto • Sidelio C++20 v1.1.0";
+    _stageLbl.text = [NSString stringWithFormat:@"Pronto • Sidelio C++20 v%s", sidelio::kVersion];
     _stageLbl.font = [UIFont systemFontOfSize:12.5];
     _stageLbl.textColor = [SidelioTheme textSecondary];
     [inner addArrangedSubview:_stageLbl];
