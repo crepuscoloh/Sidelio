@@ -14,9 +14,15 @@ CC="$(xcrun --sdk iphoneos --find clang)"
 CXX="$(xcrun --sdk iphoneos --find clang++)"
 AR="$(xcrun --sdk iphoneos --find ar)"
 
+has_legacy_provider() {
+    [ -f "$1" ] || return 1
+    nm "$1" > "$BUILD_DIR/.crypto_syms.txt" 2>/dev/null || return 1
+    grep -q ossl_legacy_provider_init "$BUILD_DIR/.crypto_syms.txt"
+}
+
 echo "=== [1/4] Building static OpenSSL $OPENSSL_VER (with built-in legacy provider) for arm64-apple-ios ==="
 OPENSSL_PREFIX="$BUILD_DIR/openssl_ios"
-if [ ! -f "$OPENSSL_PREFIX/lib/libcrypto.a" ] || ! nm "$OPENSSL_PREFIX/lib/libcrypto.a" 2>/dev/null | grep -q ossl_legacy_provider_init; then
+if ! has_legacy_provider "$OPENSSL_PREFIX/lib/libcrypto.a"; then
     rm -rf "$OPENSSL_PREFIX"
     cd "$BUILD_DIR"
     if [ ! -d "openssl-$OPENSSL_VER" ]; then
@@ -36,7 +42,7 @@ if [ ! -f "$OPENSSL_PREFIX/lib/libcrypto.a" ] || ! nm "$OPENSSL_PREFIX/lib/libcr
     )
 fi
 echo "Verifying built-in legacy provider symbol inside libcrypto.a..."
-nm "$OPENSSL_PREFIX/lib/libcrypto.a" | grep -q ossl_legacy_provider_init
+has_legacy_provider "$OPENSSL_PREFIX/lib/libcrypto.a"
 echo "  [OK] ossl_legacy_provider_init present in static libcrypto.a!"
 
 echo "=== [2/4] Compiling miniz & C++20 sidelio_core for arm64-apple-ios ==="
