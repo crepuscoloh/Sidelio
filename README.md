@@ -64,10 +64,10 @@ L'app nativa **`Sidelio-iOS.ipa`** integra l'intero motore `sidelio_core` C++20 
 
 Scarica i binari precompilati dalla sezione **[Releases](https://github.com/crepuscoloh/Sidelio/releases)**:
 
-- **Windows (x64)**: `Sidelio-v1.1.1-Windows-x64.zip` (`Sidelio.exe`, `sidelio-cli.exe`, `sidelio-server.exe`)
-- **Linux (x86_64)**: `Sidelio-v1.1.1-Linux-x86_64.tar.gz` & `Sidelio-v1.1.1-Linux-x86_64.deb`
-- **macOS (arm64 / Apple Silicon)**: `Sidelio-v1.1.1-macOS-arm64.dmg` (`Sidelio.app`, `sidelio-cli`, `sidelio-server`)
-- **iOS On-Device (arm64)**: `Sidelio-v1.1.1-iOS-OnDevice.ipa` (installabile via Sidelio Desktop, Sideloadly, TrollStore o KravaSign!)
+- **Windows (x64)**: `Sidelio-v1.1.2-Windows-x64.zip` (`Sidelio.exe`, `sidelio-cli.exe`, `sidelio-server.exe`)
+- **Linux (x86_64)**: `Sidelio-v1.1.2-Linux-x86_64.tar.gz` & `Sidelio-v1.1.2-Linux-x86_64.deb`
+- **macOS (arm64 / Apple Silicon)**: `Sidelio-v1.1.2-macOS-arm64.dmg` (`Sidelio.app`, `sidelio-cli`, `sidelio-server`)
+- **iOS On-Device (arm64)**: `Sidelio-v1.1.2-iOS-OnDevice.ipa` (installabile via Sidelio Desktop, Sideloadly, TrollStore o KravaSign!)
 
 ---
 

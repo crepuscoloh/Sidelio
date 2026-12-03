@@ -9,6 +9,7 @@
 #include <openssl/asn1.h>
 #include <openssl/bio.h>
 #include <openssl/cms.h>
+#include <openssl/ec.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
@@ -36,12 +37,23 @@
 #if defined(_WIN32)
 #include <windows.h>
 #elif defined(__APPLE__)
+#include <TargetConditionals.h>
 #include <mach-o/dyld.h>
 #elif defined(__linux__)
 #include <unistd.h>
 #endif
 
 namespace sidelio {
+
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+bool ios_native_parse_p12(const Bytes& p12_bytes,
+                          const std::vector<std::string>& password_candidates,
+                          Bytes& out_cert_der,
+                          Bytes& out_key_raw,
+                          bool& out_is_ec_key,
+                          std::vector<Bytes>& out_ca_chain_der,
+                          std::string* out_err);
+#endif
 
 int SigningCertificate::days_remaining() const {
     if (not_after <= 0) return 0;
@@ -57,6 +69,8 @@ bool SigningCertificate::is_expired() const {
 }
 
 namespace {
+
+bool g_legacy_provider_ok = false;
 
 // Load BOTH OpenSSL 3 "default" and "legacy" providers once per process.
 // Required for Apple Keychain / KravaSign / MapleSign .p12 files encrypted with RC2-40-CBC / PBE-SHA1-RC2-40!
@@ -104,6 +118,7 @@ void ensure_openssl_providers() {
                 }
             }
         }
+        g_legacy_provider_ok = (g_legacy != nullptr) || (OSSL_PROVIDER_available(nullptr, "legacy") == 1);
         ERR_clear_error();
     });
 }
@@ -353,6 +368,38 @@ Bytes Crypto::aes256_cbc_encrypt(const Bytes& key, const Bytes& iv, const Bytes&
     return out;
 }
 
+Bytes Crypto::aes256_gcm_decrypt(const Bytes& key, const Bytes& iv, const Bytes& aad,
+                                 const Bytes& ciphertext, const Bytes& tag, bool* ok) {
+    if (ok) *ok = false;
+    if (key.size() != 32 || iv.empty() || tag.size() != 16) return {};
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) return {};
+
+    Bytes out(ciphertext.size() + 16);
+    int len1 = 0, len2 = 0, aad_len = 0;
+    bool success =
+        EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
+        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(iv.size()), nullptr) == 1 &&
+        EVP_DecryptInit_ex(ctx, nullptr, nullptr, key.data(), iv.data()) == 1;
+
+    if (success && !aad.empty()) {
+        success = EVP_DecryptUpdate(ctx, nullptr, &aad_len, aad.data(), static_cast<int>(aad.size())) == 1;
+    }
+    if (success && !ciphertext.empty()) {
+        success = EVP_DecryptUpdate(ctx, out.data(), &len1, ciphertext.data(), static_cast<int>(ciphertext.size())) == 1;
+    }
+    if (success) {
+        success = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, static_cast<int>(tag.size()),
+                                      const_cast<uint8_t*>(tag.data())) == 1 &&
+                  EVP_DecryptFinal_ex(ctx, out.data() + len1, &len2) == 1;
+    }
+    EVP_CIPHER_CTX_free(ctx);
+    if (!success) return {};
+    out.resize(static_cast<size_t>(len1 + len2));
+    if (ok) *ok = true;
+    return out;
+}
+
 Bytes Crypto::random_bytes(size_t count) {
     Bytes out(count);
     if (count > 0) RAND_bytes(out.data(), static_cast<int>(count));
@@ -382,6 +429,11 @@ std::string Crypto::random_uuid_upper() {
                   b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
                   b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
     return buf;
+}
+
+bool Crypto::legacy_provider_loaded() {
+    ensure_openssl_providers();
+    return g_legacy_provider_ok;
 }
 
 bool Crypto::generate_rsa_csr(const std::string& common_name,
@@ -447,6 +499,235 @@ bool Crypto::generate_rsa_csr(const std::string& common_name,
     return true;
 }
 
+namespace {
+
+std::string normalize_p12_password_smart_chars(std::string s) {
+    auto replace_all = [&](const char* from, const char* to) {
+        size_t pos = 0;
+        size_t flen = std::strlen(from);
+        size_t tlen = std::strlen(to);
+        while ((pos = s.find(from, pos)) != std::string::npos) {
+            s.replace(pos, flen, to);
+            pos += tlen;
+        }
+    };
+    // Strip UTF-8 BOM if present
+    if (s.size() >= 3 &&
+        static_cast<unsigned char>(s[0]) == 0xEF &&
+        static_cast<unsigned char>(s[1]) == 0xBB &&
+        static_cast<unsigned char>(s[2]) == 0xBF) {
+        s.erase(0, 3);
+    }
+    // Convert iOS/macOS smart quotes and smart dashes to ASCII equivalents
+    replace_all("\xE2\x80\x98", "'");  // ‘
+    replace_all("\xE2\x80\x99", "'");  // ’
+    replace_all("\xE2\x80\x9C", "\""); // “
+    replace_all("\xE2\x80\x9D", "\""); // ”
+    replace_all("\xE2\x80\x93", "-");  // –
+    replace_all("\xE2\x80\x94", "-");  // —
+    return s;
+}
+
+std::string trim_p12_whitespace(std::string s) {
+    if (s.size() >= 3 &&
+        static_cast<unsigned char>(s[0]) == 0xEF &&
+        static_cast<unsigned char>(s[1]) == 0xBB &&
+        static_cast<unsigned char>(s[2]) == 0xBF) {
+        s.erase(0, 3);
+    }
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
+        s.pop_back();
+    }
+    size_t start = 0;
+    while (start < s.size() && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n')) {
+        ++start;
+    }
+    return s.substr(start);
+}
+
+void collect_safebags_recursive(const STACK_OF(PKCS12_SAFEBAG)* bags,
+                                const char* pass_ptr,
+                                std::vector<X509*>& out_certs,
+                                std::vector<EVP_PKEY*>& out_keys) {
+    if (!bags) return;
+    int pass_len = pass_ptr ? static_cast<int>(std::strlen(pass_ptr)) : 0;
+    int count = sk_PKCS12_SAFEBAG_num(bags);
+    for (int i = 0; i < count; ++i) {
+        const PKCS12_SAFEBAG* bag = sk_PKCS12_SAFEBAG_value(bags, i);
+        if (!bag) continue;
+        int bag_nid = PKCS12_SAFEBAG_get_nid(bag);
+        if (bag_nid == NID_safeContentsBag) {
+            collect_safebags_recursive(PKCS12_SAFEBAG_get0_safes(bag), pass_ptr, out_certs, out_keys);
+        } else if (bag_nid == NID_certBag) {
+            if (PKCS12_SAFEBAG_get_bag_nid(bag) == NID_x509Certificate) {
+                X509* x = PKCS12_SAFEBAG_get1_cert(bag);
+                if (x) out_certs.push_back(x);
+            }
+        } else if (bag_nid == NID_keyBag) {
+            const PKCS8_PRIV_KEY_INFO* p8 = PKCS12_SAFEBAG_get0_p8inf(bag);
+            if (p8) {
+                EVP_PKEY* k = EVP_PKCS82PKEY(p8);
+                if (k) out_keys.push_back(k);
+            }
+        } else if (bag_nid == NID_pkcs8ShroudedKeyBag) {
+            ERR_clear_error();
+            PKCS8_PRIV_KEY_INFO* p8 = PKCS12_decrypt_skey(bag, pass_ptr, pass_len);
+            if (!p8 && pass_ptr && pass_ptr[0] != '\0') {
+                // Some .p12 bundles use an empty/null passphrase on the inner KeyBag
+                ERR_clear_error();
+                p8 = PKCS12_decrypt_skey(bag, "", 0);
+                if (!p8) {
+                    ERR_clear_error();
+                    p8 = PKCS12_decrypt_skey(bag, nullptr, 0);
+                }
+            } else if (!p8 && pass_ptr && pass_ptr[0] == '\0') {
+                ERR_clear_error();
+                p8 = PKCS12_decrypt_skey(bag, nullptr, 0);
+            }
+            if (p8) {
+                EVP_PKEY* k = EVP_PKCS82PKEY(p8);
+                PKCS8_PRIV_KEY_INFO_free(p8);
+                if (k) out_keys.push_back(k);
+            }
+        }
+    }
+}
+
+// Layer 2: Manual SafeBag unpacker — tolerates missing/broken outer PKCS#12 MAC (-nomac),
+// missing/mismatched localKeyID, mixed cert/key passphrases, and nested SafeContentsBags!
+bool manual_unpack_p12(PKCS12* p12,
+                       const char* pass_ptr,
+                       EVP_PKEY*& out_pkey,
+                       X509*& out_cert,
+                       STACK_OF(X509)*& out_ca,
+                       bool& out_decrypted_any_bag) {
+    out_pkey = nullptr;
+    out_cert = nullptr;
+    out_ca = nullptr;
+    out_decrypted_any_bag = false;
+
+    ERR_clear_error();
+    STACK_OF(PKCS7)* authsafes = PKCS12_unpack_authsafes(p12);
+    if (!authsafes) return false;
+
+    int pass_len = pass_ptr ? static_cast<int>(std::strlen(pass_ptr)) : 0;
+    std::vector<X509*> all_certs;
+    std::vector<EVP_PKEY*> all_keys;
+
+    int n = sk_PKCS7_num(authsafes);
+    for (int i = 0; i < n; ++i) {
+        PKCS7* p7 = sk_PKCS7_value(authsafes, i);
+        if (!p7) continue;
+        STACK_OF(PKCS12_SAFEBAG)* bags = nullptr;
+        int nid = OBJ_obj2nid(p7->type);
+        if (nid == NID_pkcs7_data) {
+            bags = PKCS12_unpack_p7data(p7);
+        } else if (nid == NID_pkcs7_encrypted) {
+            ERR_clear_error();
+            bags = PKCS12_unpack_p7encdata(p7, pass_ptr, pass_len);
+            if (!bags && pass_ptr && pass_ptr[0] != '\0') {
+                // Some exporters encrypt CertBag with empty/null password while encrypting KeyBag with user password
+                ERR_clear_error();
+                bags = PKCS12_unpack_p7encdata(p7, "", 0);
+                if (!bags) {
+                    ERR_clear_error();
+                    bags = PKCS12_unpack_p7encdata(p7, nullptr, 0);
+                }
+            } else if (!bags && pass_ptr && pass_ptr[0] == '\0') {
+                ERR_clear_error();
+                bags = PKCS12_unpack_p7encdata(p7, nullptr, 0);
+            }
+        }
+        if (bags) {
+            out_decrypted_any_bag = true;
+            collect_safebags_recursive(bags, pass_ptr, all_certs, all_keys);
+            sk_PKCS12_SAFEBAG_pop_free(bags, PKCS12_SAFEBAG_free);
+        }
+    }
+    sk_PKCS7_pop_free(authsafes, PKCS7_free);
+
+    // Find matching (X509*, EVP_PKEY*) pair via X509_check_private_key
+    size_t matched_cert_idx = all_certs.size();
+    size_t matched_key_idx = all_keys.size();
+    for (size_t ki = 0; ki < all_keys.size() && matched_cert_idx == all_certs.size(); ++ki) {
+        for (size_t ci = 0; ci < all_certs.size(); ++ci) {
+            ERR_clear_error();
+            if (X509_check_private_key(all_certs[ci], all_keys[ki]) == 1) {
+                matched_cert_idx = ci;
+                matched_key_idx = ki;
+                break;
+            }
+        }
+    }
+    ERR_clear_error();
+
+    if (matched_cert_idx < all_certs.size() && matched_key_idx < all_keys.size()) {
+        out_cert = all_certs[matched_cert_idx];
+        out_pkey = all_keys[matched_key_idx];
+        out_ca = sk_X509_new_null();
+        for (size_t ci = 0; ci < all_certs.size(); ++ci) {
+            if (ci != matched_cert_idx) sk_X509_push(out_ca, all_certs[ci]);
+        }
+        for (size_t ki = 0; ki < all_keys.size(); ++ki) {
+            if (ki != matched_key_idx) EVP_PKEY_free(all_keys[ki]);
+        }
+        return true;
+    }
+
+    for (X509* c : all_certs) X509_free(c);
+    for (EVP_PKEY* k : all_keys) EVP_PKEY_free(k);
+    return false;
+}
+
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+EVP_PKEY* evp_pkey_from_ios_external_repr(const Bytes& key_raw, bool is_ec) {
+    if (key_raw.empty()) return nullptr;
+    if (!is_ec) {
+        const unsigned char* kp = key_raw.data();
+        EVP_PKEY* pk = d2i_PrivateKey(EVP_PKEY_RSA, nullptr, &kp, static_cast<long>(key_raw.size()));
+        if (pk) return pk;
+        kp = key_raw.data();
+        return d2i_AutoPrivateKey(nullptr, &kp, static_cast<long>(key_raw.size()));
+    }
+
+    // Apple SecKeyCopyExternalRepresentation for EC returns ANSI X9.63: 0x04 || X || Y || K
+    int nid = 0;
+    size_t coord_len = 0;
+    if (key_raw.size() == 97 && key_raw[0] == 0x04) {
+        nid = NID_X9_62_prime256v1;
+        coord_len = 32;
+    } else if (key_raw.size() == 145 && key_raw[0] == 0x04) {
+        nid = NID_secp384r1;
+        coord_len = 48;
+    } else if (key_raw.size() == 199 && key_raw[0] == 0x04) {
+        nid = NID_secp521r1;
+        coord_len = 66;
+    }
+    if (nid != 0) {
+        EC_KEY* ec = EC_KEY_new_by_curve_name(nid);
+        if (ec) {
+            BIGNUM* priv = BN_bin2bn(key_raw.data() + 1 + 2 * coord_len, static_cast<int>(coord_len), nullptr);
+            bool ok = priv &&
+                      EC_KEY_oct2key(ec, key_raw.data(), 1 + 2 * coord_len, nullptr) == 1 &&
+                      EC_KEY_set_private_key(ec, priv) == 1;
+            if (priv) BN_free(priv);
+            if (ok) {
+                EVP_PKEY* pk = EVP_PKEY_new();
+                if (pk && EVP_PKEY_assign_EC_KEY(pk, ec) == 1) {
+                    return pk;
+                }
+                if (pk) EVP_PKEY_free(pk);
+            }
+            EC_KEY_free(ec);
+        }
+    }
+    const unsigned char* kp = key_raw.data();
+    return d2i_AutoPrivateKey(nullptr, &kp, static_cast<long>(key_raw.size()));
+}
+#endif
+
+} // namespace
+
 bool Crypto::parse_p12(const Bytes& p12_bytes,
                        const std::string& password,
                        SigningCertificate& out_cert,
@@ -458,9 +739,37 @@ bool Crypto::parse_p12(const Bytes& p12_bytes,
         if (err) *err = "Empty .p12 certificate data";
         return false;
     }
-    BIO* bio = BIO_new_mem_buf(p12_bytes.data(), static_cast<int>(p12_bytes.size()));
+
+    // Build deduplicated password candidates (exact first, then trimmed/BOM-stripped, then smart-quote normalized)
+    std::vector<std::string> pass_candidates;
+    auto add_cand = [&](const std::string& s) {
+        if (std::find(pass_candidates.begin(), pass_candidates.end(), s) == pass_candidates.end()) {
+            pass_candidates.push_back(s);
+        }
+    };
+    add_cand(password);
+    std::string trimmed = trim_p12_whitespace(password);
+    add_cand(trimmed);
+    std::string norm = normalize_p12_password_smart_chars(password);
+    add_cand(norm);
+    add_cand(trim_p12_whitespace(norm));
+
+    // Accept either raw DER PKCS#12 or accidentally Base64-wrapped .p12
+    Bytes effective_p12 = p12_bytes;
+    BIO* bio = BIO_new_mem_buf(effective_p12.data(), static_cast<int>(effective_p12.size()));
     PKCS12* p12 = d2i_PKCS12_bio(bio, nullptr);
     BIO_free(bio);
+    if (!p12) {
+        std::string as_str(reinterpret_cast<const char*>(p12_bytes.data()), p12_bytes.size());
+        Bytes decoded = Plist::base64_decode(as_str);
+        if (!decoded.empty()) {
+            ERR_clear_error();
+            BIO* b2 = BIO_new_mem_buf(decoded.data(), static_cast<int>(decoded.size()));
+            p12 = d2i_PKCS12_bio(b2, nullptr);
+            BIO_free(b2);
+            if (p12) effective_p12 = std::move(decoded);
+        }
+    }
     if (!p12) {
         if (err) *err = "Invalid PKCS#12 (.p12) format: " + openssl_last_error();
         return false;
@@ -470,41 +779,127 @@ bool Crypto::parse_p12(const Bytes& p12_bytes,
     X509* cert = nullptr;
     STACK_OF(X509)* ca = nullptr;
 
-    auto try_parse = [&](const char* pass_ptr) -> bool {
+    std::string primary_openssl_err;
+    bool decrypted_but_missing_pair = false;
+
+    auto reset_parsed = [&]() {
         if (pkey) { EVP_PKEY_free(pkey); pkey = nullptr; }
         if (cert) { X509_free(cert); cert = nullptr; }
         if (ca)   { sk_X509_pop_free(ca, X509_free); ca = nullptr; }
-        ERR_clear_error();
-        return PKCS12_parse(p12, pass_ptr, &pkey, &cert, &ca) == 1 && cert != nullptr && pkey != nullptr;
     };
 
-    // Try provided password; if empty, also try nullptr (common with Apple/KravaSign p12s);
-    // if non-empty with stray whitespace/newlines, also retry trimmed.
-    bool ok = try_parse(password.c_str());
-    if (!ok && password.empty()) {
-        ok = try_parse(nullptr);
+    // Layer 1: Standard OpenSSL PKCS12_parse + localKeyID/ca-stack matching fix!
+    // Fixes the notorious OpenSSL behavior where PKCS12_parse returns 1 with cert == nullptr
+    // (putting all certs in `ca`) whenever the .p12 lacks matching localKeyID attributes!
+    auto try_layer1 = [&](const char* pass_ptr) -> bool {
+        reset_parsed();
+        ERR_clear_error();
+        if (PKCS12_parse(p12, pass_ptr, &pkey, &cert, &ca) != 1) {
+            if (primary_openssl_err.empty()) {
+                primary_openssl_err = openssl_last_error();
+            }
+            return false;
+        }
+        if (pkey != nullptr) {
+            // If cert is missing OR doesn't match pkey, locate the matching leaf cert inside `ca`!
+            bool cert_matches = (cert != nullptr && X509_check_private_key(cert, pkey) == 1);
+            ERR_clear_error();
+            if (!cert_matches && ca != nullptr) {
+                int n = sk_X509_num(ca);
+                for (int i = 0; i < n; ++i) {
+                    X509* cand = sk_X509_value(ca, i);
+                    ERR_clear_error();
+                    if (cand && X509_check_private_key(cand, pkey) == 1) {
+                        sk_X509_delete(ca, i);
+                        if (cert != nullptr) {
+                            sk_X509_push(ca, cert);
+                        }
+                        cert = cand;
+                        cert_matches = true;
+                        break;
+                    }
+                }
+                ERR_clear_error();
+            }
+            if (cert != nullptr && cert_matches) {
+                return true;
+            }
+            decrypted_but_missing_pair = true;
+        } else if (cert != nullptr || (ca != nullptr && sk_X509_num(ca) > 0)) {
+            decrypted_but_missing_pair = true;
+        }
+        return false;
+    };
+
+    // Layer 2: Manual SafeBag unpacker (handles -nomac, broken MAC, mixed cert/key passwords, nested bags)
+    auto try_layer2 = [&](const char* pass_ptr) -> bool {
+        reset_parsed();
+        bool dec_any = false;
+        if (manual_unpack_p12(p12, pass_ptr, pkey, cert, ca, dec_any)) {
+            return true;
+        }
+        if (dec_any) decrypted_but_missing_pair = true;
+        return false;
+    };
+
+    bool ok = false;
+    for (const auto& cand : pass_candidates) {
+        if (try_layer1(cand.c_str())) { ok = true; break; }
+        if (cand.empty() && try_layer1(nullptr)) { ok = true; break; }
     }
-    if (!ok && !password.empty()) {
-        std::string trimmed = password;
-        while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t' || trimmed.back() == '\r' || trimmed.back() == '\n')) {
-            trimmed.pop_back();
-        }
-        size_t s = 0;
-        while (s < trimmed.size() && (trimmed[s] == ' ' || trimmed[s] == '\t' || trimmed[s] == '\r' || trimmed[s] == '\n')) {
-            ++s;
-        }
-        trimmed = trimmed.substr(s);
-        if (trimmed != password) {
-            ok = try_parse(trimmed.c_str());
-            if (!ok && trimmed.empty()) ok = try_parse(nullptr);
+    if (!ok) {
+        for (const auto& cand : pass_candidates) {
+            if (try_layer2(cand.c_str())) { ok = true; break; }
+            if (cand.empty() && try_layer2(nullptr)) { ok = true; break; }
         }
     }
     PKCS12_free(p12);
+
+    // Layer 3 (iOS): Native Apple Security.framework (SecPKCS12Import) fallback!
+    std::string ios_err;
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    if (!ok) {
+        Bytes ios_cert_der, ios_key_raw;
+        bool ios_is_ec = false;
+        std::vector<Bytes> ios_ca_chain;
+        if (ios_native_parse_p12(effective_p12, pass_candidates, ios_cert_der, ios_key_raw,
+                                 ios_is_ec, ios_ca_chain, &ios_err)) {
+            reset_parsed();
+            const unsigned char* cp = ios_cert_der.data();
+            cert = d2i_X509(nullptr, &cp, static_cast<long>(ios_cert_der.size()));
+            pkey = evp_pkey_from_ios_external_repr(ios_key_raw, ios_is_ec);
+            if (cert && pkey) {
+                ca = sk_X509_new_null();
+                for (const auto& ca_der : ios_ca_chain) {
+                    const unsigned char* ip = ca_der.data();
+                    X509* ic = d2i_X509(nullptr, &ip, static_cast<long>(ca_der.size()));
+                    if (ic) sk_X509_push(ca, ic);
+                }
+                ok = true;
+            }
+        }
+    }
+#endif
+
     if (!ok || !cert || !pkey) {
-        if (pkey) EVP_PKEY_free(pkey);
-        if (cert) X509_free(cert);
-        if (ca) sk_X509_pop_free(ca, X509_free);
-        if (err) *err = "Failed to decrypt .p12 (wrong password or missing key): " + openssl_last_error();
+        reset_parsed();
+        if (err) {
+            std::string detail = !primary_openssl_err.empty() ? primary_openssl_err : openssl_last_error();
+            if (!ios_err.empty()) {
+                detail += " | " + ios_err;
+            }
+            if (detail.find("unsupported") != std::string::npos) {
+                *err = "Unsupported .p12 cipher (legacy_provider=" +
+                       std::string(g_legacy_provider_ok ? "loaded" : "missing") + "): " + detail;
+            } else if (decrypted_but_missing_pair &&
+                       detail.find("mac verify") == std::string::npos &&
+                       detail.find("bad decrypt") == std::string::npos &&
+                       detail.find("cipherfinal") == std::string::npos) {
+                *err = "Decrypted .p12 successfully, but no matching certificate + private key pair was found inside.";
+            } else {
+                *err = "Failed to decrypt .p12 (wrong password or missing key): " + detail;
+            }
+        }
         return false;
     }
 

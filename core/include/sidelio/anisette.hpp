@@ -24,9 +24,13 @@ struct AnisetteData {
     std::string timestamp;       // X-Apple-I-Client-Time
     std::string locale;          // X-Apple-Locale
     std::string timezone;        // X-Apple-I-TimeZone
-    std::string client_info;     // X-Mme-Client-Info
+    std::string client_info;     // X-MMe-Client-Info (reported by Anisette v3 server)
+    std::string user_agent;      // User-Agent (reported by Anisette v3 /v3/client_info)
     bool valid = false;
 
+    std::string effective_client_info(ClientInfoMode mode = ClientInfoMode::WindowsICloud,
+                                      const std::string& custom_client_info = "") const;
+    std::string effective_user_agent(ClientInfoMode mode = ClientInfoMode::WindowsICloud) const;
     std::map<std::string, std::string> to_headers(ClientInfoMode mode = ClientInfoMode::WindowsICloud,
                                                   const std::string& custom_client_info = "") const;
 };

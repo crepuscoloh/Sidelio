@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 
@@ -25,10 +26,35 @@ std::string lower_ext(const fs::path& p) {
 }
 
 std::string trim_str(std::string s) {
+    if (s.size() >= 3 &&
+        static_cast<unsigned char>(s[0]) == 0xEF &&
+        static_cast<unsigned char>(s[1]) == 0xBB &&
+        static_cast<unsigned char>(s[2]) == 0xBF) {
+        s.erase(0, 3);
+    }
     while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
     size_t i = 0;
     while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) ++i;
     return s.substr(i);
+}
+
+std::string strip_surrounding_quotes(std::string s) {
+    s = trim_str(std::move(s));
+    if (s.size() >= 2) {
+        char a = s.front(), b = s.back();
+        if ((a == '"' && b == '"') || (a == '\'' && b == '\'') || (a == '`' && b == '`')) {
+            return trim_str(s.substr(1, s.size() - 2));
+        }
+    }
+    return s;
+}
+
+bool is_macos_junk_path(const fs::path& p) {
+    for (const auto& part : p) {
+        std::string s = part.string();
+        if (s == "__MACOSX" || s.rfind("._", 0) == 0) return true;
+    }
+    return false;
 }
 
 } // namespace
@@ -82,14 +108,32 @@ bool Vault::load() {
         if (j.contains("default_compression")) default_compression = j["default_compression"].get<int>();
 
         certs_.clear();
+        std::error_code ec;
         if (j.contains("certificates") && j["certificates"].is_array()) {
             for (const auto& cj : j["certificates"]) {
+                std::string cid = cj.value("id", "");
                 std::string p12 = cj.value("p12_path", "");
                 std::string pwd = cj.value("p12_password", "");
                 std::string mp  = cj.value("mobileprovision_path", "");
+
+                // Recover paths automatically after iOS app reinstall/upgrade (container UUID changes!)
+                if (!cid.empty()) {
+                    fs::path cert_dir = fs::path(certs_dir_) / cid;
+                    if (p12.empty() || !fs::exists(p12, ec)) {
+                        fs::path cand = cert_dir / "cert.p12";
+                        if (fs::exists(cand, ec)) p12 = cand.string();
+                    }
+                    if (mp.empty() || !fs::exists(mp, ec)) {
+                        fs::path c1 = cert_dir / "profile.mobileprovision";
+                        fs::path c2 = cert_dir / "profile.mobilecert";
+                        if (fs::exists(c1, ec)) mp = c1.string();
+                        else if (fs::exists(c2, ec)) mp = c2.string();
+                    }
+                }
+
                 SigningCertificate cert;
                 if (Crypto::load_signing_identity(p12, pwd, mp, cert, nullptr)) {
-                    cert.id = cj.value("id", Crypto::random_uuid_upper());
+                    cert.id = cid.empty() ? Crypto::random_uuid_upper() : cid;
                     cert.label = cj.value("label", cert.label);
                     cert.ocsp_status = static_cast<OcspStatus>(cj.value("ocsp_status", 0));
                     cert.ocsp_detail = cj.value("ocsp_detail", "");
@@ -261,58 +305,105 @@ bool Vault::import_cert_zip_bundle(const std::string& zip_path,
         return false;
     }
 
-    std::string p12_file, mp_file;
+    std::vector<std::string> p12_files;
+    std::vector<std::string> mp_files;
     std::vector<std::string> candidate_passwords;
-    if (!fallback_password.empty()) candidate_passwords.push_back(fallback_password);
+    auto push_unique_pwd = [&](const std::string& p) {
+        if (std::find(candidate_passwords.begin(), candidate_passwords.end(), p) == candidate_passwords.end()) {
+            candidate_passwords.push_back(p);
+        }
+    };
+    if (!fallback_password.empty()) {
+        push_unique_pwd(fallback_password);
+        std::string trimmed = trim_str(fallback_password);
+        if (!trimmed.empty()) push_unique_pwd(trimmed);
+    }
 
     for (auto it = fs::recursive_directory_iterator(tmp, fs::directory_options::skip_permission_denied, ec);
          it != fs::recursive_directory_iterator(); ++it) {
         if (!it->is_regular_file(ec)) continue;
-        std::string fname = it->path().filename().string();
-        if (fname.rfind("._", 0) == 0) continue; // Ignore macOS resource forks
+        fs::path rel = fs::relative(it->path(), tmp, ec);
+        if (is_macos_junk_path(rel)) continue;
         std::string ext = lower_ext(it->path());
-        if ((ext == ".p12" || ext == ".pfx") && p12_file.empty()) {
-            p12_file = it->path().string();
-        } else if ((ext == ".mobileprovision" || ext == ".mobilecert") && mp_file.empty()) {
-            mp_file = it->path().string();
-        } else if (ext == ".txt") {
+        if (ext == ".p12" || ext == ".pfx") {
+            p12_files.push_back(it->path().string());
+        } else if (ext == ".mobileprovision" || ext == ".mobilecert") {
+            mp_files.push_back(it->path().string());
+        } else if (ext == ".txt" || ext == ".pass" || ext == ".pwd") {
             std::ifstream pf(it->path());
             std::string line;
             while (std::getline(pf, line)) {
                 std::string t = trim_str(line);
-                if (!t.empty() && t.size() < 128) {
-                    candidate_passwords.push_back(t);
-                    auto colon = t.find(':');
-                    if (colon != std::string::npos && colon + 1 < t.size()) {
-                        std::string rhs = trim_str(t.substr(colon + 1));
-                        if (!rhs.empty()) candidate_passwords.push_back(rhs);
+                if (t.empty() || t.size() >= 256) continue;
+                push_unique_pwd(t);
+                std::string unq = strip_surrounding_quotes(t);
+                if (!unq.empty()) push_unique_pwd(unq);
+
+                // Extract RHS after ':', '=', or " - " (e.g. "Password: kravasign", "Pass = 123456")
+                for (const char* sep : {":", "=", " - "}) {
+                    auto pos = t.find(sep);
+                    if (pos != std::string::npos && pos + std::strlen(sep) < t.size()) {
+                        std::string rhs = strip_surrounding_quotes(t.substr(pos + std::strlen(sep)));
+                        if (!rhs.empty()) push_unique_pwd(rhs);
                     }
                 }
             }
         }
     }
 
-    if (p12_file.empty() || mp_file.empty()) {
+    if (p12_files.empty() || mp_files.empty()) {
         fs::remove_all(tmp, ec);
         if (err) *err = "ZIP bundle must contain both a .p12 and a .mobileprovision / .mobilecert file";
         return false;
     }
 
-    // Add common provider defaults (KravaSign / MapleSign / AppleP12 / empty) as fallback candidates
-    for (const char* def : {"", "1", "123456", "kravasign", "KravaSign", "maplesign", "applep12.com"}) {
-        candidate_passwords.emplace_back(def);
+    // Validate provisioning profile FIRST so a corrupt/invalid .mobileprovision/.mobilecert
+    // is NEVER masked as a wrong .p12 password!
+    std::string valid_mp_file;
+    std::string mp_err;
+    for (const auto& mpf : mp_files) {
+        std::ifstream ifs(mpf, std::ios::binary);
+        Bytes mp_bytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        ProvisioningProfileInfo test_prof;
+        std::string cur_err;
+        if (Crypto::parse_mobileprovision(mp_bytes, test_prof, &cur_err)) {
+            valid_mp_file = mpf;
+            break;
+        }
+        if (mp_err.empty()) mp_err = cur_err;
+    }
+    if (valid_mp_file.empty()) {
+        fs::remove_all(tmp, ec);
+        if (err) *err = mp_err.empty() ? "Invalid .mobileprovision / .mobilecert inside ZIP" : mp_err;
+        return false;
+    }
+
+    // Add common provider defaults (empty, KravaSign, MapleSign, AppleP12, DxSign, Signulous, ESign) as fallbacks
+    for (const char* def : {"", "1", "123456", "1234", "password", "kravasign", "KravaSign",
+                            "maplesign", "MapleSign", "applep12.com", "AppleP12.com",
+                            "dxsign", "signulous", "esign", "feather"}) {
+        push_unique_pwd(def);
     }
 
     std::string label = fs::path(zip_path).stem().string();
+    std::string primary_err;
     std::string last_err;
     bool ok = false;
-    for (const auto& pwd : candidate_passwords) {
-        if (import_certificate(label, p12_file, pwd, mp_file, out_cert, &last_err)) {
-            ok = true;
-            break;
+    for (const auto& p12f : p12_files) {
+        for (const auto& pwd : candidate_passwords) {
+            std::string cur_err;
+            if (import_certificate(label, p12f, pwd, valid_mp_file, out_cert, &cur_err)) {
+                ok = true;
+                break;
+            }
+            if (primary_err.empty()) primary_err = cur_err;
+            last_err = cur_err;
         }
+        if (ok) break;
     }
-    if (!ok && err) *err = last_err;
+    if (!ok && err) {
+        *err = !primary_err.empty() ? primary_err : last_err;
+    }
     fs::remove_all(tmp, ec);
     return ok;
 }

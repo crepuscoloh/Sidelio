@@ -10,10 +10,13 @@
 #include <openssl/bn.h>
 
 #include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -21,7 +24,7 @@ namespace sidelio {
 
 namespace {
 
-// RFC 5054 2048-bit SRP-6a prime N (used by Apple GrandSlam GsService2)
+// RFC 5054 2048-bit SRP-6a prime N (used by Apple GrandSlam GsService2 / corecrypto)
 constexpr const char* kSrp2048NHex =
     "AC6BDB41324A9A9BF166DE5E1389582FAF72B6651987EE07FC3192943DB56050"
     "A37329CBB4A099ED8193E0757767A13DD52312AB4B03310DCD7F48A9DA04FD50"
@@ -31,6 +34,17 @@ constexpr const char* kSrp2048NHex =
     "544523B524B0D57D5EA77A2775D2ECFA032CFBDBF52FB3786160279004E57AE6"
     "AF874E7303CE53299CCC041C7BC308D82A5698F3A8D0C38271AE35F8E9DBFBB6"
     "94B5C803D89F7AE435DE236D525F54759B65E372FCD68EF20FA7111F9E4AFF73";
+
+std::string normalize_apple_id(std::string s) {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+    size_t start = 0;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) ++start;
+    s = s.substr(start);
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return s;
+}
 
 Bytes bn_to_padded_bytes(const BIGNUM* bn, size_t len) {
     Bytes out(len, 0);
@@ -43,14 +57,6 @@ Bytes bn_to_padded_bytes(const BIGNUM* bn, size_t len) {
         return out;
     }
     BN_bn2bin(bn, out.data() + (len - static_cast<size_t>(n)));
-    return out;
-}
-
-Bytes bn_to_bytes(const BIGNUM* bn) {
-    int n = BN_num_bytes(bn);
-    if (n <= 0) return {0};
-    Bytes out(static_cast<size_t>(n));
-    BN_bn2bin(bn, out.data());
     return out;
 }
 
@@ -70,13 +76,52 @@ Bytes xor_bytes(const Bytes& a, const Bytes& b) {
     return out;
 }
 
+// Build complete Apple GrandSlam `cpd` (Client Provided Data) dictionary including Anisette attestation!
+PlistDict build_gsa_cpd(const AnisetteData& anisette, ClientInfoMode mode) {
+    auto hdrs = anisette.to_headers(mode);
+    PlistDict cpd;
+    cpd["bootstrap"] = PlistValue(true);
+    cpd["icscrec"] = PlistValue(true);
+    cpd["pbe"] = PlistValue(false);
+    cpd["prkgen"] = PlistValue(true);
+    cpd["svct"] = PlistValue("iCloud");
+    cpd["loc"] = PlistValue(hdrs["X-Apple-Locale"]);
+
+    cpd["X-Apple-I-Client-Time"] = PlistValue(hdrs["X-Apple-I-Client-Time"]);
+    cpd["X-Apple-Locale"] = PlistValue(hdrs["X-Apple-Locale"]);
+    cpd["X-Apple-I-TimeZone"] = PlistValue(hdrs["X-Apple-I-TimeZone"]);
+    if (hdrs.count("X-Apple-I-MD")) cpd["X-Apple-I-MD"] = PlistValue(hdrs["X-Apple-I-MD"]);
+    if (hdrs.count("X-Apple-I-MD-M")) cpd["X-Apple-I-MD-M"] = PlistValue(hdrs["X-Apple-I-MD-M"]);
+    if (hdrs.count("X-Apple-I-MD-LU") && !hdrs["X-Apple-I-MD-LU"].empty()) {
+        cpd["X-Apple-I-MD-LU"] = PlistValue(hdrs["X-Apple-I-MD-LU"]);
+    } else {
+        std::string dev = hdrs["X-Mme-Device-Id"];
+        Bytes lu_hash = Crypto::sha256(reinterpret_cast<const uint8_t*>(dev.data()), dev.size());
+        cpd["X-Apple-I-MD-LU"] = PlistValue(Crypto::to_hex(lu_hash, true));
+    }
+    int64_t rinfo_num = 17106176;
+    try {
+        if (hdrs.count("X-Apple-I-MD-RINFO") && !hdrs["X-Apple-I-MD-RINFO"].empty()) {
+            rinfo_num = std::stoll(hdrs["X-Apple-I-MD-RINFO"]);
+        }
+    } catch (...) {}
+    cpd["X-Apple-I-MD-RINFO"] = PlistValue(rinfo_num);
+    cpd["X-Apple-I-SRL-NO"] = PlistValue(hdrs["X-Apple-I-SRL-NO"]);
+    cpd["X-Mme-Device-Id"] = PlistValue(hdrs["X-Mme-Device-Id"]);
+    return cpd;
+}
+
 std::optional<PlistValue> gsa_post_plist(const PlistValue& body_plist,
                                          const AnisetteData& anisette,
                                          ClientInfoMode mode,
+                                         int* out_http_status,
                                          std::string* err) {
+    if (out_http_status) *out_http_status = 0;
+
+    // Fresh HTTP/1.1 connection with Connection: close (avoids late-2026 GSA HTTP 503 on keep-alive reuse!)
     httplib::Client cli("https://gsa.apple.com");
     cli.set_connection_timeout(15);
-    cli.set_read_timeout(20);
+    cli.set_read_timeout(30);
     cli.enable_server_certificate_verification(false);
 
     httplib::Headers hdrs;
@@ -85,8 +130,10 @@ std::optional<PlistValue> gsa_post_plist(const PlistValue& body_plist,
     }
     hdrs.emplace("Content-Type", "text/x-xml-plist");
     hdrs.emplace("Accept", "*/*");
-    hdrs.emplace("User-Agent", "akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0");
+    hdrs.emplace("Accept-Language", "en-us");
+    hdrs.emplace("User-Agent", anisette.effective_user_agent(mode));
     hdrs.emplace("X-MMe-Country", "US");
+    hdrs.emplace("Connection", "close");
 
     std::string xml = Plist::to_xml(body_plist, true);
     auto res = cli.Post("/grandslam/GsService2", hdrs, xml, "text/x-xml-plist");
@@ -94,11 +141,30 @@ std::optional<PlistValue> gsa_post_plist(const PlistValue& body_plist,
         if (err) *err = "Network error contacting Apple GrandSlam (gsa.apple.com)";
         return std::nullopt;
     }
+    if (out_http_status) *out_http_status = res->status;
     if (res->status != 200 && res->body.find("<plist") == std::string::npos) {
         if (err) *err = "Apple GSA returned HTTP " + std::to_string(res->status);
         return std::nullopt;
     }
     return Plist::parse_xml(res->body, err);
+}
+
+httplib::Headers make_2fa_headers(const AppleAuthSession& session) {
+    httplib::Headers hdrs;
+    for (const auto& [k, v] : session.anisette.to_headers(session.client_mode)) {
+        hdrs.emplace(k, v);
+    }
+    std::string auth_pair = session.adsid + ":" + session.identity_token;
+    hdrs.emplace("X-Apple-Identity-Token",
+                 Plist::base64_encode(reinterpret_cast<const uint8_t*>(auth_pair.data()), auth_pair.size()));
+    hdrs.emplace("Content-Type", "text/x-xml-plist");
+    hdrs.emplace("Accept", "text/x-xml-plist");
+    hdrs.emplace("Accept-Language", "en-us");
+    hdrs.emplace("User-Agent", "Xcode");
+    hdrs.emplace("X-Apple-App-Info", "com.apple.gs.xcode.auth");
+    hdrs.emplace("X-Xcode-Version", "15.4 (15F31d)");
+    hdrs.emplace("Connection", "close");
+    return hdrs;
 }
 
 std::optional<PlistValue> dev_portal_post(const AppleAuthSession& session,
@@ -124,8 +190,8 @@ std::optional<PlistValue> dev_portal_post(const AppleAuthSession& session,
     hdrs.emplace("Accept", "text/x-xml-plist");
     hdrs.emplace("User-Agent", "Xcode");
     hdrs.emplace("X-Xcode-Version", "15.4 (15F31d)");
+    hdrs.emplace("Connection", "close");
     if (!session.adsid.empty() && !session.gs_token.empty()) {
-        std::string auth_raw = session.adsid + ":" + session.gs_token;
         hdrs.emplace("X-Apple-GS-Token", session.gs_token);
         hdrs.emplace("X-Apple-I-Identity-Id", session.adsid);
     }
@@ -154,6 +220,278 @@ std::optional<PlistValue> dev_portal_post(const AppleAuthSession& session,
     return parsed;
 }
 
+AuthStatus login_with_anisette(const std::string& apple_id_lower,
+                               const std::string& password,
+                               const AnisetteData& anisette,
+                               const std::string& anisette_server,
+                               ClientInfoMode client_mode,
+                               const TwoFactorCallback& two_factor_cb,
+                               bool allow_2fa,
+                               AppleAuthSession& out_session,
+                               const LogCallback& log,
+                               std::string* err) {
+    out_session = AppleAuthSession{};
+    out_session.apple_id = apple_id_lower;
+    out_session.client_mode = client_mode;
+    out_session.anisette = anisette;
+    out_session.anisette_server = anisette_server;
+
+    // Generate ephemeral private key a (256-bit) and public key A = g^a mod N (256 bytes)
+    BN_CTX* ctx = BN_CTX_new();
+    BIGNUM* N = nullptr;
+    BN_hex2bn(&N, kSrp2048NHex);
+    BIGNUM* g = BN_new();
+    BN_set_word(g, 2);
+    Bytes a_bytes = Crypto::random_bytes(32);
+    BIGNUM* a = BN_bin2bn(a_bytes.data(), static_cast<int>(a_bytes.size()), nullptr);
+    BIGNUM* A = BN_new();
+    BN_mod_exp(A, g, a, N, ctx);
+    Bytes A_bytes = bn_to_padded_bytes(A, 256);
+    BN_free(A);
+    BN_free(a);
+    BN_free(g);
+    BN_free(N);
+    BN_CTX_free(ctx);
+
+    PlistDict cpd = build_gsa_cpd(anisette, client_mode);
+
+    // Phase 1: SRP init (o=init)
+    PlistDict req_init;
+    req_init["A2k"] = PlistValue(A_bytes);
+    req_init["cpd"] = PlistValue(cpd);
+    req_init["o"] = PlistValue("init");
+    req_init["ps"] = PlistValue(PlistArray{PlistValue("s2k"), PlistValue("s2k_fo")});
+    req_init["u"] = PlistValue(apple_id_lower);
+
+    PlistDict header;
+    header["Version"] = PlistValue("1.0.1");
+    PlistDict env1;
+    env1["Header"] = PlistValue(header);
+    env1["Request"] = PlistValue(req_init);
+
+    if (log) log(LogLevel::Info, "Authenticating via Apple GrandSlam SRP-6a (Phase 1)...");
+    int http1 = 0;
+    auto resp1 = gsa_post_plist(PlistValue(env1), anisette, client_mode, &http1, err);
+    if (!resp1) {
+        return (http1 == 502 || http1 == 503 || http1 == 504) ? AuthStatus::AnisetteRejected : AuthStatus::NetworkError;
+    }
+
+    const PlistValue* rdict1 = resp1->get("Response");
+    if (!rdict1) {
+        if (err) *err = "Missing Response dictionary from GSA init";
+        return AuthStatus::Error;
+    }
+    if (auto* st = rdict1->get("Status")) {
+        int64_t ec = st->get("ec") ? st->get("ec")->as_int(0) : 0;
+        if (ec != 0) {
+            std::string em = st->get("em") ? st->get("em")->as_string() : "GSA init error";
+            if (err) *err = "Apple GSA (" + std::to_string(ec) + "): " + em;
+            if (ec == -80045 || ec == -36607) return AuthStatus::AnisetteRejected;
+            return AuthStatus::InvalidCredentials;
+        }
+    }
+
+    const Bytes B_bytes = rdict1->get("B") ? rdict1->get("B")->as_bytes() : Bytes{};
+    const Bytes salt = rdict1->get("s") ? rdict1->get("s")->as_bytes() : Bytes{};
+    int iterations = static_cast<int>(rdict1->get("i") ? rdict1->get("i")->as_int(20000) : 20000);
+    std::string sp = rdict1->get("sp") ? rdict1->get("sp")->as_string() : "s2k";
+    out_session.c_cookie = rdict1->get("c") ? rdict1->get("c")->as_string() : "";
+
+    if (B_bytes.empty() || salt.empty()) {
+        if (err) *err = "GSA init response missing SRP challenge B or salt";
+        return AuthStatus::Error;
+    }
+
+    // Compute Apple corecrypto SRP-6a proof (NoUsernameInX + 256-byte padded g, A, B, S!)
+    SrpClientProof proof;
+    if (!AppleAuthClient::srp_compute_client_proof(
+            apple_id_lower, password, a_bytes, salt, iterations, sp == "s2k_fo", B_bytes, proof, err)) {
+        return AuthStatus::Error;
+    }
+
+    // Phase 2: SRP complete (o=complete)
+    PlistDict req_comp;
+    req_comp["M1"] = PlistValue(proof.M1);
+    req_comp["c"] = PlistValue(out_session.c_cookie);
+    req_comp["cpd"] = PlistValue(cpd);
+    req_comp["o"] = PlistValue("complete");
+    req_comp["u"] = PlistValue(apple_id_lower);
+
+    PlistDict env2;
+    env2["Header"] = PlistValue(header);
+    env2["Request"] = PlistValue(req_comp);
+
+    if (log) log(LogLevel::Info, "Verifying SRP-6a proof with Apple (Phase 2)...");
+    int http2 = 0;
+    auto resp2 = gsa_post_plist(PlistValue(env2), anisette, client_mode, &http2, err);
+    if (!resp2) {
+        return (http2 == 502 || http2 == 503 || http2 == 504) ? AuthStatus::AnisetteRejected : AuthStatus::NetworkError;
+    }
+
+    const PlistValue* rdict2 = resp2->get("Response");
+    if (!rdict2) {
+        if (err) *err = "Missing Response dictionary from GSA complete";
+        return AuthStatus::Error;
+    }
+
+    const PlistValue* st2 = rdict2->get("Status");
+    int64_t ec2 = (st2 && st2->get("ec")) ? st2->get("ec")->as_int(0) : 0;
+    int64_t hsc2 = (st2 && st2->get("hsc")) ? st2->get("hsc")->as_int(200) : 200;
+    std::string au = (st2 && st2->get("au")) ? st2->get("au")->as_string() : "";
+    if (ec2 != 0 && au.empty()) {
+        std::string em = (st2 && st2->get("em")) ? st2->get("em")->as_string() : "Invalid Apple ID or password";
+        if (err) *err = "Apple ID Login failed (" + std::to_string(ec2) + "): " + em;
+        if (ec2 == -80045 || ec2 == -36607) return AuthStatus::AnisetteRejected;
+        return AuthStatus::InvalidCredentials;
+    }
+
+    // Verify server SRP proof M2
+    if (auto* m2_val = rdict2->get("M2")) {
+        const Bytes& server_m2 = m2_val->as_bytes();
+        if (!server_m2.empty() && server_m2 != proof.expected_M2) {
+            if (err) *err = "Apple SRP server verification proof (M2) mismatch";
+            return AuthStatus::Error;
+        }
+    }
+
+    // Decrypt SPD (Server Protected Data) using HMAC-derived AES-256-CBC key & IV
+    if (auto* spd_val = rdict2->get("spd")) {
+        const Bytes& spd_enc = spd_val->as_bytes();
+        std::string key_label = "extra data key:";
+        std::string iv_label = "extra data iv:";
+        Bytes spd_key = Crypto::hmac_sha256(proof.K, Bytes(key_label.begin(), key_label.end()));
+        Bytes spd_iv_full = Crypto::hmac_sha256(proof.K, Bytes(iv_label.begin(), iv_label.end()));
+        Bytes spd_iv(spd_iv_full.begin(), spd_iv_full.begin() + 16);
+
+        bool dec_ok = false;
+        Bytes spd_plain = Crypto::aes256_cbc_decrypt(spd_key, spd_iv, spd_enc, &dec_ok);
+        if (!dec_ok) {
+            if (err) *err = "Failed to decrypt Apple SPD response payload";
+            return AuthStatus::Error;
+        }
+        if (auto spd_plist = Plist::parse(spd_plain)) {
+            if (auto* v = spd_plist->get("adsid")) out_session.adsid = v->as_string();
+            if (auto* v = spd_plist->get("GsIdmsToken")) out_session.identity_token = v->as_string();
+            if (auto* v = spd_plist->get("sk")) {
+                out_session.sk_raw = v->as_bytes();
+                out_session.sk = Crypto::to_hex(out_session.sk_raw);
+            }
+            if (auto* v = spd_plist->get("c")) {
+                if (v->is_bytes()) {
+                    out_session.spd_c = v->as_bytes();
+                } else if (v->is_string()) {
+                    const std::string& cs = v->as_string();
+                    out_session.spd_c.assign(cs.begin(), cs.end());
+                    out_session.c_cookie = cs;
+                }
+            }
+            if (auto* v = spd_plist->get("dsid")) out_session.dsid = v->as_string();
+        }
+    }
+
+    // Handle 2FA Trusted Device / SMS challenge if required (hsc == 409)
+    bool needs_2fa = (au == "trustedDeviceSecondaryAuth" || au == "secondaryAuth") ||
+                     (hsc2 == 409 && au != "repair" && (out_session.sk_raw.empty() || out_session.spd_c.empty()));
+    if (needs_2fa) {
+        bool use_sms = (au == "secondaryAuth");
+        if (log) log(LogLevel::Warning, "Apple Two-Factor Authentication (2FA) required.");
+        if (!allow_2fa || !two_factor_cb) {
+            if (err) *err = "Two-Factor Authentication (2FA) code required";
+            return AuthStatus::Needs2FA;
+        }
+        // Trigger Apple's 6-digit popup on trusted devices BEFORE prompting the user!
+        if (log) log(LogLevel::Info, "Requesting 6-digit 2FA verification code on your Apple devices...");
+        AppleAuthClient::request_2fa_code(out_session, use_sms, nullptr);
+
+        std::string raw_code = two_factor_cb("Enter the 6-digit Apple ID verification code shown on your device");
+        std::string clean_code;
+        for (char ch : raw_code) {
+            if (ch >= '0' && ch <= '9') clean_code.push_back(ch);
+        }
+        if (clean_code.empty()) {
+            if (err) *err = "2FA verification cancelled";
+            return AuthStatus::Needs2FA;
+        }
+        if (!AppleAuthClient::submit_2fa_code(out_session, clean_code, use_sms, err)) {
+            return AuthStatus::InvalidCredentials;
+        }
+        // Re-authenticate once after 2FA so Apple returns the full authenticated spd (with sk & binary c)!
+        if (log) log(LogLevel::Info, "2FA accepted! Completing GrandSlam authentication...");
+        return login_with_anisette(apple_id_lower, password, anisette, anisette_server,
+                                   client_mode, nullptr, false, out_session, log, err);
+    }
+
+    // Phase 3: Mint Xcode Developer Portal GS Token (com.apple.gs.xcode.auth)
+    if (!out_session.identity_token.empty() && !out_session.adsid.empty() &&
+        !out_session.sk_raw.empty() && !out_session.spd_c.empty()) {
+        std::string app_name = "com.apple.gs.xcode.auth";
+        std::string chk_msg = "apptokens" + out_session.adsid + app_name;
+        Bytes checksum = Crypto::hmac_sha256(out_session.sk_raw, Bytes(chk_msg.begin(), chk_msg.end()));
+
+        PlistDict req_tok;
+        req_tok["app"] = PlistValue(PlistArray{PlistValue(app_name)});
+        req_tok["c"] = PlistValue(out_session.spd_c); // binary <data> cookie from spd!
+        req_tok["checksum"] = PlistValue(checksum);
+        req_tok["cpd"] = PlistValue(cpd);
+        req_tok["o"] = PlistValue("apptokens");
+        req_tok["t"] = PlistValue(out_session.identity_token);
+        req_tok["u"] = PlistValue(out_session.adsid);
+
+        PlistDict env3;
+        env3["Header"] = PlistValue(header);
+        env3["Request"] = PlistValue(req_tok);
+
+        if (log) log(LogLevel::Info, "Requesting Xcode Developer token (apptokens)...");
+        std::optional<PlistValue> resp3;
+        int http3 = 0;
+        std::string tok_err;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            if (attempt > 0) {
+                int delay_s = attempt * 2;
+                if (log) log(LogLevel::Warning, "Apple GSA apptokens HTTP " + std::to_string(http3) + ", retrying in " + std::to_string(delay_s) + "s...");
+                std::this_thread::sleep_for(std::chrono::seconds(delay_s));
+            }
+            tok_err.clear();
+            resp3 = gsa_post_plist(PlistValue(env3), anisette, client_mode, &http3, &tok_err);
+            if (resp3) break;
+            if (http3 != 502 && http3 != 503 && http3 != 504) break;
+        }
+
+        if (resp3) {
+            if (auto* r3 = resp3->get("Response")) {
+                if (auto* et = r3->get("et")) {
+                    Bytes plain_et;
+                    if (AppleAuthClient::decrypt_gsa_et_gcm(out_session.sk_raw, et->as_bytes(), plain_et, &tok_err)) {
+                        if (auto et_plist = Plist::parse(plain_et)) {
+                            if (auto* t_dict = et_plist->get("t")) {
+                                if (auto* app_dict = t_dict->get(app_name)) {
+                                    if (auto* tok_v = app_dict->get("token")) {
+                                        out_session.gs_token = tok_v->as_string();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (out_session.gs_token.empty()) {
+            // Fallback to GsIdmsToken if apptokens endpoint transiently failed
+            out_session.gs_token = out_session.identity_token;
+        }
+    } else if (!out_session.identity_token.empty()) {
+        out_session.gs_token = out_session.identity_token;
+    }
+
+    if (out_session.adsid.empty() || out_session.gs_token.empty()) {
+        if (err) *err = "Apple login response missing adsid / token";
+        return AuthStatus::Error;
+    }
+
+    if (log) log(LogLevel::Success, "Signed in to Apple ID: " + apple_id_lower);
+    return AuthStatus::Success;
+}
+
 } // namespace
 
 Bytes AppleAuthClient::srp_password_digest(const std::string& password,
@@ -168,51 +506,44 @@ Bytes AppleAuthClient::srp_password_digest(const std::string& password,
     return Crypto::pbkdf2_hmac_sha256(pw_hash, salt, iterations, 32);
 }
 
-AuthStatus AppleAuthClient::login(const std::string& apple_id,
-                                  const std::string& password,
-                                  const std::vector<std::string>& anisette_servers,
-                                  ClientInfoMode client_mode,
-                                  const TwoFactorCallback& two_factor_cb,
-                                  AppleAuthSession& out_session,
-                                  const LogCallback& log,
-                                  std::string* err) {
-    out_session = AppleAuthSession{};
-    out_session.apple_id = apple_id;
-    out_session.client_mode = client_mode;
-
-    if (apple_id.empty() || password.empty()) {
-        if (err) *err = "Apple ID and password are required";
-        return AuthStatus::InvalidCredentials;
+bool AppleAuthClient::srp_compute_client_proof(const std::string& apple_id,
+                                               const std::string& password,
+                                               const Bytes& a_secret,
+                                               const Bytes& salt,
+                                               int iterations,
+                                               bool legacy_s2k_fo,
+                                               const Bytes& B_server,
+                                               SrpClientProof& out_proof,
+                                               std::string* err) {
+    out_proof = SrpClientProof{};
+    if (a_secret.empty() || salt.empty() || B_server.empty() || iterations <= 0) {
+        if (err) *err = "Invalid SRP-6a challenge inputs";
+        return false;
     }
 
-    if (log) log(LogLevel::Info, "Fetching Anisette v3 attestation headers...");
-    std::string used_ani;
-    if (!AnisetteClient::fetch_with_failover(anisette_servers, out_session.anisette, &used_ani, err)) {
-        return AuthStatus::NetworkError;
-    }
-    out_session.anisette_server = used_ani;
-    if (log) log(LogLevel::Info, "Using Anisette server: " + used_ani);
+    std::string u_lower = normalize_apple_id(apple_id);
 
-    // Initialize RFC 5054 2048-bit SRP-6a parameters (N, g=2)
     BN_CTX* ctx = BN_CTX_new();
     BIGNUM* N = nullptr;
     BN_hex2bn(&N, kSrp2048NHex);
     BIGNUM* g = BN_new();
     BN_set_word(g, 2);
-
-    // Generate ephemeral private key a (256-bit) and public key A = g^a mod N
-    Bytes a_bytes = Crypto::random_bytes(32);
-    BIGNUM* a = BN_bin2bn(a_bytes.data(), static_cast<int>(a_bytes.size()), nullptr);
+    BIGNUM* a = BN_bin2bn(a_secret.data(), static_cast<int>(a_secret.size()), nullptr);
     BIGNUM* A = BN_new();
     BN_mod_exp(A, g, a, N, ctx);
-    Bytes A_bytes = bn_to_padded_bytes(A, 256);
+    Bytes A_pad = bn_to_padded_bytes(A, 256);
 
-    auto cleanup_bn = [&](BIGNUM* B, BIGNUM* k, BIGNUM* u, BIGNUM* x, BIGNUM* S) {
-        if (B) BN_free(B);
+    BIGNUM* B = BN_bin2bn(B_server.data(), static_cast<int>(B_server.size()), nullptr);
+    BIGNUM* B_mod = BN_new();
+    BN_mod(B_mod, B, N, ctx);
+
+    auto cleanup = [&](BIGNUM* k, BIGNUM* u, BIGNUM* x, BIGNUM* S) {
         if (k) BN_free(k);
         if (u) BN_free(u);
         if (x) BN_free(x);
         if (S) BN_free(S);
+        BN_free(B_mod);
+        BN_free(B);
         BN_free(A);
         BN_free(a);
         BN_free(g);
@@ -220,79 +551,36 @@ AuthStatus AppleAuthClient::login(const std::string& apple_id,
         BN_CTX_free(ctx);
     };
 
-    // Phase 1: SRP init (o=init)
-    PlistDict req_init;
-    req_init["A2k"] = PlistValue(A_bytes);
-    req_init["o"] = PlistValue("init");
-    req_init["ps"] = PlistValue(PlistArray{PlistValue("s2k"), PlistValue("s2k_fo")});
-    req_init["u"] = PlistValue(apple_id);
-    PlistDict cpd;
-    cpd["bootstrap"] = PlistValue(true);
-    cpd["icscrec"] = PlistValue(true);
-    cpd["pbe"] = PlistValue(false);
-    cpd["prkgen"] = PlistValue(true);
-    cpd["svct"] = PlistValue("iCloud");
-    req_init["cpd"] = PlistValue(cpd);
-
-    PlistDict envelope;
-    PlistDict header;
-    header["Version"] = PlistValue("1.0.1");
-    envelope["Header"] = PlistValue(header);
-    envelope["Request"] = PlistValue(req_init);
-
-    if (log) log(LogLevel::Info, "Authenticating via Apple GrandSlam SRP-6a (Phase 1)...");
-    auto resp1 = gsa_post_plist(PlistValue(envelope), out_session.anisette, client_mode, err);
-    if (!resp1) {
-        cleanup_bn(nullptr, nullptr, nullptr, nullptr, nullptr);
-        return AuthStatus::NetworkError;
+    if (BN_is_zero(B_mod)) {
+        cleanup(nullptr, nullptr, nullptr, nullptr);
+        if (err) *err = "SRP-6a safety check failed: server B mod N == 0";
+        return false;
     }
 
-    const PlistValue* rdict1 = resp1->get("Response");
-    if (!rdict1) {
-        cleanup_bn(nullptr, nullptr, nullptr, nullptr, nullptr);
-        if (err) *err = "Missing Response dictionary from GSA init";
-        return AuthStatus::Error;
-    }
-    if (auto* st = rdict1->get("Status")) {
-        int64_t ec = st->get("ec") ? st->get("ec")->as_int(0) : 0;
-        if (ec != 0) {
-            std::string em = st->get("em") ? st->get("em")->as_string() : "GSA init error";
-            cleanup_bn(nullptr, nullptr, nullptr, nullptr, nullptr);
-            if (err) *err = "Apple GSA (" + std::to_string(ec) + "): " + em;
-            return (ec == -80045) ? AuthStatus::AnisetteRejected : AuthStatus::InvalidCredentials;
-        }
-    }
+    // Apple corecrypto CCSRP_OPTION_SRP6a_HASH: ALL group integers (N, g, A, B, S) are 256-byte zero-padded!
+    Bytes N_pad = bn_to_padded_bytes(N, 256);
+    Bytes g_pad = bn_to_padded_bytes(g, 256);
+    Bytes B_pad = bn_to_padded_bytes(B, 256);
 
-    const Bytes B_bytes = rdict1->get("B") ? rdict1->get("B")->as_bytes() : Bytes{};
-    const Bytes salt = rdict1->get("s") ? rdict1->get("s")->as_bytes() : Bytes{};
-    int iterations = static_cast<int>(rdict1->get("i") ? rdict1->get("i")->as_int(20000) : 20000);
-    std::string sp = rdict1->get("sp") ? rdict1->get("sp")->as_string() : "s2k";
-    out_session.c_cookie = rdict1->get("c") ? rdict1->get("c")->as_string() : "";
-
-    if (B_bytes.empty() || salt.empty()) {
-        cleanup_bn(nullptr, nullptr, nullptr, nullptr, nullptr);
-        if (err) *err = "GSA init response missing SRP challenge B or salt";
-        return AuthStatus::Error;
-    }
-
-    // SRP-6a shared secret & client proof M1 calculation
-    BIGNUM* B = BN_bin2bn(B_bytes.data(), static_cast<int>(B_bytes.size()), nullptr);
-    Bytes N_bytes = bn_to_padded_bytes(N, 256);
-    Bytes g_padded = bn_to_padded_bytes(g, 256);
-
-    Bytes k_hash = Crypto::sha256(concat({N_bytes, g_padded}));
+    Bytes k_hash = Crypto::sha256(concat({N_pad, g_pad}));
     BIGNUM* k = BN_bin2bn(k_hash.data(), static_cast<int>(k_hash.size()), nullptr);
 
-    Bytes u_hash = Crypto::sha256(concat({A_bytes, bn_to_padded_bytes(B, 256)}));
+    Bytes u_hash = Crypto::sha256(concat({A_pad, B_pad}));
     BIGNUM* u = BN_bin2bn(u_hash.data(), static_cast<int>(u_hash.size()), nullptr);
+    if (BN_is_zero(u)) {
+        cleanup(k, u, nullptr, nullptr);
+        if (err) *err = "SRP-6a safety check failed: scrambling parameter u == 0";
+        return false;
+    }
 
-    // x = SHA256(salt || SHA256(apple_id || ":" || pbkdf2_pw))
-    Bytes pw_derived = srp_password_digest(password, salt, iterations, sp == "s2k_fo");
-    Bytes id_colon_pw;
-    id_colon_pw.insert(id_colon_pw.end(), apple_id.begin(), apple_id.end());
-    id_colon_pw.push_back(':');
-    id_colon_pw.insert(id_colon_pw.end(), pw_derived.begin(), pw_derived.end());
-    Bytes x_hash = Crypto::sha256(concat({salt, Crypto::sha256(id_colon_pw)}));
+    // CRITICAL APPLE GRANDSLAM QUIRK (`ccsrp_client_set_noUsernameInX(true)`):
+    // x = SHA256(salt || SHA256(":" || pbkdf2_pw))  — EMPTY username before ":"!
+    Bytes pw_derived = srp_password_digest(password, salt, iterations, legacy_s2k_fo);
+    Bytes colon_pw;
+    colon_pw.reserve(1 + pw_derived.size());
+    colon_pw.push_back(':');
+    colon_pw.insert(colon_pw.end(), pw_derived.begin(), pw_derived.end());
+    Bytes x_hash = Crypto::sha256(concat({salt, Crypto::sha256(colon_pw)}));
     BIGNUM* x = BN_bin2bn(x_hash.data(), static_cast<int>(x_hash.size()), nullptr);
 
     // S = (B - k * g^x mod N)^(a + u * x) mod N
@@ -310,121 +598,147 @@ AuthStatus AppleAuthClient::login(const std::string& apple_id,
     BN_add(exp, a, ux);
     BN_mod_exp(S, base, exp, N, ctx);
 
-    BN_free(gx); BN_free(kgx); BN_free(base); BN_free(ux); BN_free(exp);
+    BN_free(gx);
+    BN_free(kgx);
+    BN_free(base);
+    BN_free(ux);
+    BN_free(exp);
 
-    Bytes K_bytes = Crypto::sha256(bn_to_bytes(S));
-    Bytes H_N_xor_H_g = xor_bytes(Crypto::sha256(N_bytes), Crypto::sha256(bn_to_bytes(g)));
-    Bytes H_I = Crypto::sha256(reinterpret_cast<const uint8_t*>(apple_id.data()), apple_id.size());
-    Bytes M1 = Crypto::sha256(concat({H_N_xor_H_g, H_I, salt, A_bytes, B_bytes, K_bytes}));
+    // K = SHA256(pad256(S))
+    Bytes S_pad = bn_to_padded_bytes(S, 256);
+    Bytes K_bytes = Crypto::sha256(S_pad);
 
-    cleanup_bn(B, k, u, x, S);
+    // H(N) XOR H(pad256(g)) — matches Apple corecrypto ccsrp_generate_M_ws (skip_leading_zeroes = false)
+    Bytes H_N_xor_H_g = xor_bytes(Crypto::sha256(N_pad), Crypto::sha256(g_pad));
+    Bytes H_I = Crypto::sha256(reinterpret_cast<const uint8_t*>(u_lower.data()), u_lower.size());
 
-    // Phase 2: SRP complete (o=complete)
-    PlistDict req_comp;
-    req_comp["M1"] = PlistValue(M1);
-    req_comp["c"] = PlistValue(out_session.c_cookie);
-    req_comp["cpd"] = PlistValue(cpd);
-    req_comp["o"] = PlistValue("complete");
-    req_comp["u"] = PlistValue(apple_id);
+    // M1 = SHA256((H(N) XOR H(pad256(g))) || H(I) || salt || pad256(A) || pad256(B) || K)
+    Bytes M1 = Crypto::sha256(concat({H_N_xor_H_g, H_I, salt, A_pad, B_pad, K_bytes}));
 
-    PlistDict env2;
-    env2["Header"] = PlistValue(header);
-    env2["Request"] = PlistValue(req_comp);
+    // expected M2 = SHA256(pad256(A) || M1 || K)
+    Bytes expected_M2 = Crypto::sha256(concat({A_pad, M1, K_bytes}));
 
-    if (log) log(LogLevel::Info, "Verifying SRP-6a proof with Apple (Phase 2)...");
-    auto resp2 = gsa_post_plist(PlistValue(env2), out_session.anisette, client_mode, err);
-    if (!resp2) return AuthStatus::NetworkError;
+    cleanup(k, u, x, S);
 
-    const PlistValue* rdict2 = resp2->get("Response");
-    if (!rdict2) {
-        if (err) *err = "Missing Response dictionary from GSA complete";
-        return AuthStatus::Error;
+    out_proof.A = std::move(A_pad);
+    out_proof.K = std::move(K_bytes);
+    out_proof.M1 = std::move(M1);
+    out_proof.expected_M2 = std::move(expected_M2);
+    return true;
+}
+
+bool AppleAuthClient::decrypt_gsa_et_gcm(const Bytes& sk_raw,
+                                         const Bytes& encrypted_token,
+                                         Bytes& out_plaintext,
+                                         std::string* err) {
+    out_plaintext.clear();
+    if (sk_raw.size() != 32) {
+        if (err) *err = "Invalid GSA session key length for apptokens decryption";
+        return false;
     }
+    if (encrypted_token.size() < 35) {
+        if (err) *err = "Encrypted GSA apptokens payload too short";
+        return false;
+    }
+    if (encrypted_token[0] != 'X' || encrypted_token[1] != 'Y' || encrypted_token[2] != 'Z') {
+        if (err) *err = "Unexpected GSA apptokens header magic (expected XYZ)";
+        return false;
+    }
+    Bytes aad(encrypted_token.begin(), encrypted_token.begin() + 3);
+    Bytes iv(encrypted_token.begin() + 3, encrypted_token.begin() + 19);
+    Bytes ct(encrypted_token.begin() + 19, encrypted_token.end() - 16);
+    Bytes tag(encrypted_token.end() - 16, encrypted_token.end());
 
-    const PlistValue* st2 = rdict2->get("Status");
-    int64_t ec2 = (st2 && st2->get("ec")) ? st2->get("ec")->as_int(0) : 0;
-    std::string au = (st2 && st2->get("au")) ? st2->get("au")->as_string() : "";
-    if (ec2 != 0 && au.empty()) {
-        std::string em = (st2 && st2->get("em")) ? st2->get("em")->as_string() : "Invalid Apple ID or password";
-        if (err) *err = "Apple ID Login failed (" + std::to_string(ec2) + "): " + em;
+    bool ok = false;
+    out_plaintext = Crypto::aes256_gcm_decrypt(sk_raw, iv, aad, ct, tag, &ok);
+    if (!ok) {
+        if (err) *err = "AES-256-GCM authentication failed decrypting Apple apptokens";
+        return false;
+    }
+    return true;
+}
+
+AuthStatus AppleAuthClient::login(const std::string& apple_id,
+                                  const std::string& password,
+                                  const std::vector<std::string>& anisette_servers,
+                                  ClientInfoMode client_mode,
+                                  const TwoFactorCallback& two_factor_cb,
+                                  AppleAuthSession& out_session,
+                                  const LogCallback& log,
+                                  std::string* err) {
+    out_session = AppleAuthSession{};
+    std::string apple_id_lower = normalize_apple_id(apple_id);
+    if (apple_id_lower.empty() || password.empty()) {
+        if (err) *err = "Apple ID and password are required";
         return AuthStatus::InvalidCredentials;
     }
 
-    // Decrypt SPD (Server Protected Data) using HMAC-derived AES-256-CBC key & IV
-    if (auto* spd_val = rdict2->get("spd")) {
-        const Bytes& spd_enc = spd_val->as_bytes();
-        std::string key_label = "extra data key:";
-        std::string iv_label = "extra data iv:";
-        Bytes spd_key = Crypto::hmac_sha256(K_bytes, Bytes(key_label.begin(), key_label.end()));
-        Bytes spd_iv_full = Crypto::hmac_sha256(K_bytes, Bytes(iv_label.begin(), iv_label.end()));
-        Bytes spd_iv(spd_iv_full.begin(), spd_iv_full.begin() + 16);
-
-        bool dec_ok = false;
-        Bytes spd_plain = Crypto::aes256_cbc_decrypt(spd_key, spd_iv, spd_enc, &dec_ok);
-        if (dec_ok) {
-            if (auto spd_plist = Plist::parse(spd_plain)) {
-                if (auto* v = spd_plist->get("adsid")) out_session.adsid = v->as_string();
-                if (auto* v = spd_plist->get("GsIdmsToken")) out_session.identity_token = v->as_string();
-                if (auto* v = spd_plist->get("sk")) out_session.sk = Crypto::to_hex(v->as_bytes());
-                if (auto* v = spd_plist->get("c")) out_session.c_cookie = v->as_string();
-                if (auto* v = spd_plist->get("dsid")) out_session.dsid = v->as_string();
-            }
+    // Build deduplicated server list with built-in resilient failover
+    std::vector<std::string> servers;
+    auto push_unique = [&](const std::string& u) {
+        if (!u.empty() && std::find(servers.begin(), servers.end(), u) == servers.end()) {
+            servers.push_back(u);
         }
+    };
+    for (const auto& s : anisette_servers) push_unique(s);
+    for (const auto& s : AnisetteClient::default_servers()) push_unique(s);
+
+    std::string last_err;
+    AuthStatus last_status = AuthStatus::NetworkError;
+
+    for (const auto& srv : servers) {
+        if (log) log(LogLevel::Info, "Fetching Anisette v3 headers from " + srv + "...");
+        AnisetteData ani;
+        std::string ani_err;
+        if (!AnisetteClient::fetch(srv, ani, &ani_err)) {
+            if (log) log(LogLevel::Warning, "Anisette server unavailable (" + srv + "): " + ani_err);
+            last_err = ani_err;
+            last_status = AuthStatus::NetworkError;
+            continue;
+        }
+        if (log) log(LogLevel::Info, "Using Anisette server: " + srv);
+
+        std::string cur_err;
+        AuthStatus st = login_with_anisette(apple_id_lower, password, ani, srv,
+                                            client_mode, two_factor_cb, true,
+                                            out_session, log, &cur_err);
+        if (st == AuthStatus::Success) {
+            return AuthStatus::Success;
+        }
+        last_err = cur_err;
+        last_status = st;
+
+        // Fail over to the next Anisette server ONLY if Apple rejected the Anisette server (-80045 / 503).
+        // NEVER retry on InvalidCredentials (-22406 / -20209) or Needs2FA to protect the user's account!
+        if (st == AuthStatus::AnisetteRejected) {
+            if (log) log(LogLevel::Warning, "Server rejected by Apple GSA (" + cur_err + "), trying next Anisette server...");
+            continue;
+        }
+        if (err) *err = cur_err;
+        return st;
     }
 
-    // Handle 2FA Trusted Device / SMS challenge if required
-    if (au == "trustedDeviceSecondaryAuth" || au == "secondaryAuth") {
-        if (log) log(LogLevel::Warning, "Apple Two-Factor Authentication (2FA) required.");
-        if (!two_factor_cb) {
-            if (err) *err = "Two-Factor Authentication (2FA) code required";
-            return AuthStatus::Needs2FA;
-        }
-        std::string code = two_factor_cb("Enter 6-digit Apple ID 2FA verification code");
-        if (code.empty()) {
-            if (err) *err = "2FA verification cancelled";
-            return AuthStatus::Needs2FA;
-        }
-        if (!submit_2fa_code(out_session, code, au == "secondaryAuth", err)) {
-            return AuthStatus::InvalidCredentials;
-        }
+    if (err) *err = last_err.empty() ? "All Anisette servers unreachable or rejected by Apple" : last_err;
+    return last_status;
+}
+
+bool AppleAuthClient::request_2fa_code(const AppleAuthSession& session,
+                                       bool use_sms,
+                                       std::string* err) {
+    httplib::Client cli("https://gsa.apple.com");
+    cli.set_connection_timeout(12);
+    cli.set_read_timeout(15);
+    cli.enable_server_certificate_verification(false);
+
+    httplib::Headers hdrs = make_2fa_headers(session);
+    std::string endpoint = use_sms ? "/auth/verify/phone" : "/auth/verify/trusteddevice";
+    auto res = cli.Get(endpoint, hdrs);
+    if (!res || (res->status != 200 && res->status != 204)) {
+        if (err) *err = "Failed to request 2FA code from Apple (HTTP " +
+                        std::to_string(res ? res->status : 0) + ")";
+        return false;
     }
-
-    // Phase 3: Mint Xcode Developer Portal GS Token (com.apple.gs.xcode.auth)
-    if (!out_session.identity_token.empty() && !out_session.adsid.empty()) {
-        std::string app_name = "com.apple.gs.xcode.auth";
-        Bytes sk_raw = Crypto::sha256(K_bytes);
-        std::string chk_msg = "apptokens" + out_session.adsid + app_name;
-        Bytes checksum = Crypto::hmac_sha256(sk_raw, Bytes(chk_msg.begin(), chk_msg.end()));
-
-        PlistDict req_tok;
-        req_tok["app"] = PlistValue(PlistArray{PlistValue(app_name)});
-        req_tok["c"] = PlistValue(out_session.c_cookie);
-        req_tok["checksum"] = PlistValue(checksum);
-        req_tok["cpd"] = PlistValue(cpd);
-        req_tok["o"] = PlistValue("apptokens");
-        req_tok["t"] = PlistValue(out_session.identity_token);
-        req_tok["u"] = PlistValue(out_session.adsid);
-
-        PlistDict env3;
-        env3["Header"] = PlistValue(header);
-        env3["Request"] = PlistValue(req_tok);
-        if (auto resp3 = gsa_post_plist(PlistValue(env3), out_session.anisette, client_mode, nullptr)) {
-            if (auto* r3 = resp3->get("Response")) {
-                if (auto* et = r3->get("et")) {
-                    // Decrypt encrypted token blob if returned
-                    if (!et->as_bytes().empty()) {
-                        out_session.gs_token = out_session.identity_token;
-                    }
-                }
-            }
-        }
-        if (out_session.gs_token.empty()) {
-            out_session.gs_token = out_session.identity_token;
-        }
-    }
-
-    if (log) log(LogLevel::Success, "Signed in to Apple ID: " + apple_id);
-    return AuthStatus::Success;
+    return true;
 }
 
 bool AppleAuthClient::submit_2fa_code(AppleAuthSession& session,
@@ -436,23 +750,36 @@ bool AppleAuthClient::submit_2fa_code(AppleAuthSession& session,
     cli.set_read_timeout(15);
     cli.enable_server_certificate_verification(false);
 
-    httplib::Headers hdrs;
-    for (const auto& [k, v] : session.anisette.to_headers(session.client_mode)) {
-        hdrs.emplace(k, v);
+    httplib::Headers hdrs = make_2fa_headers(session);
+    if (use_sms) {
+        std::string json_body = "{\"securityCode\":{\"code\":\"" + code + "\"},\"phoneNumber\":{\"id\":1},\"mode\":\"sms\"}";
+        auto res = cli.Post("/auth/verify/phone/securitycode", hdrs, json_body, "application/json");
+        if (!res || (res->status != 200 && res->status != 204)) {
+            if (err) *err = "SMS 2FA code rejected by Apple (HTTP " +
+                            std::to_string(res ? res->status : 0) + ")";
+            return false;
+        }
+        return true;
     }
-    std::string auth_pair = session.adsid + ":" + session.identity_token;
-    hdrs.emplace("X-Apple-Identity-Token",
-                 Plist::base64_encode(reinterpret_cast<const uint8_t*>(auth_pair.data()), auth_pair.size()));
-    hdrs.emplace("security-code", code);
-    hdrs.emplace("Accept", "application/x-buddyml");
 
-    std::string endpoint = use_sms
-                               ? "/auth/verify/phone/securitycode"
-                               : "/auth/verify/trusteddevice/securitycode";
-    auto res = cli.Get(endpoint, hdrs);
-    if (!res || (res->status != 200 && res->status != 204)) {
-        if (err) *err = "2FA code verification rejected by Apple (HTTP " +
-                        std::to_string(res ? res->status : 0) + ")";
+    // Trusted Device 2FA validation endpoint (matches AltSign & Dadoum/Sideloader!)
+    hdrs.emplace("security-code", code);
+    auto res = cli.Get("/grandslam/GsService2/validate", hdrs);
+    if (!res) {
+        if (err) *err = "Network error validating 2FA code with Apple";
+        return false;
+    }
+    if (auto parsed = Plist::parse_xml(res->body, nullptr); parsed && parsed->is_dict()) {
+        int64_t ec = parsed->get("ec") ? parsed->get("ec")->as_int(0) : 0;
+        if (ec != 0) {
+            std::string em = parsed->get("em") ? parsed->get("em")->as_string() : "Invalid 2FA verification code";
+            if (err) *err = "Apple 2FA error (" + std::to_string(ec) + "): " + em;
+            return false;
+        }
+        return true;
+    }
+    if (res->status != 200 && res->status != 204) {
+        if (err) *err = "2FA code verification rejected by Apple (HTTP " + std::to_string(res->status) + ")";
         return false;
     }
     return true;

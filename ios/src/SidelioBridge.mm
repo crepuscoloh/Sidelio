@@ -30,6 +30,9 @@
                                                         error:nil];
         _engine = std::make_unique<sidelio::SidelioEngine>([vaultDir UTF8String]);
         _onDeviceEngineMode = _engine->vault().certificates().empty() ? 0 : 1;
+        if (!_engine->vault().accounts().empty()) {
+            _pendingAppleId = [NSString stringWithUTF8String:_engine->vault().accounts().front().apple_id.c_str()];
+        }
     }
     return self;
 }

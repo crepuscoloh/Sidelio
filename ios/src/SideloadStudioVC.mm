@@ -334,7 +334,8 @@
 }
 
 - (void)refreshCertSummary {
-    auto &vault = [SidelioBridge shared].engine.vault();
+    auto &engine = [SidelioBridge shared].engine;
+    auto &vault = engine.vault();
     if (_certModeSeg.selectedSegmentIndex == 1) {
         const auto *active = [[SidelioBridge shared] activeCertificate];
         if (!active) {
@@ -346,12 +347,22 @@
             _certInfoLbl.textColor = [SidelioTheme emerald];
         }
     } else {
-        if (!vault.accounts().empty()) {
-            _certInfoLbl.text = [NSString stringWithFormat:@"Apple ID: %s (7g • Anisette v3)",
-                                 vault.accounts().front().apple_id.c_str()];
+        std::string aid;
+        if ([SidelioBridge shared].pendingAppleId.length > 0) {
+            aid = [[SidelioBridge shared].pendingAppleId UTF8String];
+        } else if (!vault.accounts().empty()) {
+            aid = vault.accounts().front().apple_id;
+        }
+        if (!aid.empty() && engine.has_active_apple_session(aid)) {
+            _certInfoLbl.text = [NSString stringWithFormat:@"Apple ID connesso: %s (Sessione attiva)", aid.c_str()];
+            _certInfoLbl.textColor = [SidelioTheme emerald];
+        } else if (!aid.empty()) {
+            BOOL hasPw = ([SidelioBridge shared].pendingApplePassword.length > 0);
+            _certInfoLbl.text = [NSString stringWithFormat:@"Apple ID: %s (%@)",
+                                 aid.c_str(), hasPw ? @"pronto per login" : @"verra chiesta password"];
             _certInfoLbl.textColor = [SidelioTheme textPrimary];
         } else {
-            _certInfoLbl.text = @"Imposta il tuo Apple ID gratuito nella scheda 'Certificati'.";
+            _certInfoLbl.text = @"Inserisci il tuo Apple ID gratuito in 'Certificati' o verra richiesto alla firma.";
             _certInfoLbl.textColor = [SidelioTheme amber];
         }
     }
@@ -615,7 +626,8 @@
     req.patch.compression_level = (_compSeg.selectedSegmentIndex == 0) ? 0 : ((_compSeg.selectedSegmentIndex == 1) ? 5 : 9);
     for (NSString *t in _tweaks) req.patch.inject_tweaks.push_back([t UTF8String]);
 
-    auto &vault = [SidelioBridge shared].engine.vault();
+    auto &engine = [SidelioBridge shared].engine;
+    auto &vault = engine.vault();
     req.use_paid_cert = (_certModeSeg.selectedSegmentIndex == 1);
     if (req.use_paid_cert) {
         const auto *active = [[SidelioBridge shared] activeCertificate];
@@ -626,8 +638,49 @@
         }
         req.cert_vault_id = active->id;
     } else {
-        req.apple_id = ([SidelioBridge shared].pendingAppleId ?: @"").UTF8String;
-        req.apple_password = ([SidelioBridge shared].pendingApplePassword ?: @"").UTF8String;
+        std::string aid = ([SidelioBridge shared].pendingAppleId ?: @"").UTF8String;
+        if (aid.empty() && !vault.accounts().empty()) {
+            aid = vault.accounts().front().apple_id;
+        }
+        std::string apw = ([SidelioBridge shared].pendingApplePassword ?: @"").UTF8String;
+
+        if (!engine.has_active_apple_session(aid) && (aid.empty() || apw.empty())) {
+            UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Accesso Apple ID"
+                                                                        message:@"Inserisci Apple ID e Password per firmare gratuitamente (7 giorni)."
+                                                                 preferredStyle:UIAlertControllerStyleAlert];
+            NSString *prefill = [NSString stringWithUTF8String:aid.c_str()];
+            [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+                tf.placeholder = @"email@icloud.com";
+                tf.text = prefill;
+                tf.keyboardType = UIKeyboardTypeEmailAddress;
+                tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+                tf.autocorrectionType = UITextAutocorrectionTypeNo;
+                tf.smartQuotesType = UITextSmartQuotesTypeNo;
+                tf.smartDashesType = UITextSmartDashesTypeNo;
+            }];
+            [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+                tf.placeholder = @"Password Apple ID";
+                tf.secureTextEntry = YES;
+                tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+                tf.autocorrectionType = UITextAutocorrectionTypeNo;
+                tf.smartQuotesType = UITextSmartQuotesTypeNo;
+                tf.smartDashesType = UITextSmartDashesTypeNo;
+            }];
+            [ac addAction:[UIAlertAction actionWithTitle:@"Continua" style:UIAlertActionStyleDefault handler:^(UIAlertAction *) {
+                NSString *newId = ac.textFields[0].text ?: @"";
+                NSString *newPw = ac.textFields[1].text ?: @"";
+                if (newId.length == 0 || newPw.length == 0) return;
+                [SidelioBridge shared].pendingAppleId = newId;
+                [SidelioBridge shared].pendingApplePassword = newPw;
+                [self refreshCertSummary];
+                [self onStartSideload];
+            }]];
+            [ac addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
+            [self presentViewController:ac animated:YES completion:nil];
+            return;
+        }
+        req.apple_id = aid;
+        req.apple_password = apw;
     }
 
     NSInteger eng = _engineSeg.selectedSegmentIndex;

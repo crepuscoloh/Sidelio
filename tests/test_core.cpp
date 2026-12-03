@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iostream>
 
+#include <openssl/bn.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/pkcs12.h>
@@ -206,7 +207,262 @@ int main() {
         }
         CHECK(parsed_legacy.common_name.find("Legacy RC2 Test") != std::string::npos);
         CHECK(!parsed_legacy.key_pem.empty() && !parsed_legacy.cert_der.empty());
+        CHECK(Crypto::legacy_provider_loaded());
         std::cout << "  [OK] Legacy RC2-40-CBC / 3DES PKCS#12 (.p12) decryption via OpenSSL 3 legacy provider\n";
+    }
+
+    // 2c. Test Apple GrandSlam SRP-6a (NoUsernameInX + 256-byte padded g, A, B, S + lowercase Apple ID + M2)
+    //     against an independent mock Apple GSA SRP-6a server!
+    {
+        constexpr const char* kNHex =
+            "AC6BDB41324A9A9BF166DE5E1389582FAF72B6651987EE07FC3192943DB56050"
+            "A37329CBB4A099ED8193E0757767A13DD52312AB4B03310DCD7F48A9DA04FD50"
+            "E8083969EDB767B0CF6095179A163AB3661A05FBD5FAAAE82918A9962F0B93B8"
+            "55F97993EC975EEAA80D740ADBF4FF747359D041D5C33EA71D281E446B14773B"
+            "CA97B43A23FB801676BD207A436C6481F1D2B9078717461A5B9D32E688F87748"
+            "544523B524B0D57D5EA77A2775D2ECFA032CFBDBF52FB3786160279004E57AE6"
+            "AF874E7303CE53299CCC041C7BC308D82A5698F3A8D0C38271AE35F8E9DBFBB6"
+            "94B5C803D89F7AE435DE236D525F54759B65E372FCD68EF20FA7111F9E4AFF73";
+        auto bn_pad256 = [](const BIGNUM* bn) -> Bytes {
+            Bytes out(256, 0);
+            int n = BN_num_bytes(bn);
+            BN_bn2bin(bn, out.data() + (256 - n));
+            return out;
+        };
+        auto cat = [](std::initializer_list<Bytes> parts) -> Bytes {
+            Bytes r;
+            for (const auto& p : parts) r.insert(r.end(), p.begin(), p.end());
+            return r;
+        };
+
+        for (bool is_s2k_fo : {false, true}) {
+            std::string user_mixed = "  Crepuscolo.Test@iCloud.COM ";
+            std::string user_lower = "crepuscolo.test@icloud.com";
+            std::string pass = "MyS3cret!Pass-2026";
+            Bytes salt = {0x10, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01};
+            int iters = 200;
+            Bytes a_sec(32, 0x42);
+            Bytes b_sec(32, 0x77);
+
+            BN_CTX* ctx = BN_CTX_new();
+            BIGNUM* N = nullptr; BN_hex2bn(&N, kNHex);
+            BIGNUM* g = BN_new(); BN_set_word(g, 2);
+            Bytes N_pad = bn_pad256(N);
+            Bytes g_pad = bn_pad256(g);
+            Bytes k_h = Crypto::sha256(cat({N_pad, g_pad}));
+            BIGNUM* k = BN_bin2bn(k_h.data(), static_cast<int>(k_h.size()), nullptr);
+
+            // Server verifier v = g^x mod N with NoUsernameInX: x = SHA256(salt || SHA256(":" || pbkdf2))
+            Bytes pw_k = AppleAuthClient::srp_password_digest(pass, salt, iters, is_s2k_fo);
+            Bytes colon_pw = {':'}; colon_pw.insert(colon_pw.end(), pw_k.begin(), pw_k.end());
+            Bytes x_h = Crypto::sha256(cat({salt, Crypto::sha256(colon_pw)}));
+            BIGNUM* x = BN_bin2bn(x_h.data(), static_cast<int>(x_h.size()), nullptr);
+            BIGNUM* v = BN_new(); BN_mod_exp(v, g, x, N, ctx);
+
+            // Server B = (k*v + g^b) mod N
+            BIGNUM* b = BN_bin2bn(b_sec.data(), static_cast<int>(b_sec.size()), nullptr);
+            BIGNUM* gb = BN_new(); BN_mod_exp(gb, g, b, N, ctx);
+            BIGNUM* kv = BN_new(); BN_mod_mul(kv, k, v, N, ctx);
+            BIGNUM* B = BN_new(); BN_mod_add(B, kv, gb, N, ctx);
+            Bytes B_pad = bn_pad256(B);
+
+            // Run Sidelio client proof
+            SrpClientProof proof;
+            std::string srp_err;
+            CHECK(AppleAuthClient::srp_compute_client_proof(user_mixed, pass, a_sec, salt, iters, is_s2k_fo, B_pad, proof, &srp_err));
+
+            // Server computes S_srv = (A * v^u)^b mod N and expected M1/M2
+            BIGNUM* A = BN_bin2bn(proof.A.data(), static_cast<int>(proof.A.size()), nullptr);
+            Bytes u_h = Crypto::sha256(cat({proof.A, B_pad}));
+            BIGNUM* u = BN_bin2bn(u_h.data(), static_cast<int>(u_h.size()), nullptr);
+            BIGNUM* vu = BN_new(); BN_mod_exp(vu, v, u, N, ctx);
+            BIGNUM* Avu = BN_new(); BN_mod_mul(Avu, A, vu, N, ctx);
+            BIGNUM* S_srv = BN_new(); BN_mod_exp(S_srv, Avu, b, N, ctx);
+            Bytes K_srv = Crypto::sha256(bn_pad256(S_srv));
+
+            Bytes hN = Crypto::sha256(N_pad), hG = Crypto::sha256(g_pad);
+            Bytes hXor(32); for (size_t i = 0; i < 32; ++i) hXor[i] = hN[i] ^ hG[i];
+            Bytes hI = Crypto::sha256(reinterpret_cast<const uint8_t*>(user_lower.data()), user_lower.size());
+            Bytes M1_srv = Crypto::sha256(cat({hXor, hI, salt, proof.A, B_pad, K_srv}));
+            Bytes M2_srv = Crypto::sha256(cat({proof.A, M1_srv, K_srv}));
+
+            CHECK(proof.K == K_srv);
+            CHECK(proof.M1 == M1_srv);
+            CHECK(proof.expected_M2 == M2_srv);
+
+            // Wrong password MUST produce a different M1
+            SrpClientProof wrong_proof;
+            CHECK(AppleAuthClient::srp_compute_client_proof(user_mixed, "WrongPassword!", a_sec, salt, iters, is_s2k_fo, B_pad, wrong_proof, &srp_err));
+            CHECK(wrong_proof.M1 != M1_srv);
+
+            BN_free(S_srv); BN_free(Avu); BN_free(vu); BN_free(u); BN_free(A);
+            BN_free(B); BN_free(kv); BN_free(gb); BN_free(b); BN_free(v); BN_free(x);
+            BN_free(k); BN_free(g); BN_free(N); BN_CTX_free(ctx);
+        }
+        std::cout << "  [OK] Apple GrandSlam SRP-6a (NoUsernameInX, pad256 g/A/B/S, M1/M2, s2k & s2k_fo)\n";
+    }
+
+    // 2d. Test Apple GSA apptokens "XYZ" AES-256-GCM decryption (16-byte IV + 3-byte AAD + 16-byte tag)
+    {
+        Bytes sk = Crypto::random_bytes(32);
+        Bytes iv = Crypto::random_bytes(16);
+        std::string aad_str = "XYZ";
+        std::string plist_xml =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            "<plist version=\"1.0\"><dict><key>t</key><dict>"
+            "<key>com.apple.gs.xcode.auth</key><dict><key>token</key><string>GS_TOKEN_12345</string></dict>"
+            "</dict></dict></plist>";
+
+        EVP_CIPHER_CTX* gctx = EVP_CIPHER_CTX_new();
+        Bytes ct(plist_xml.size() + 16);
+        Bytes tag(16);
+        int l1 = 0, l2 = 0, aad_l = 0;
+        CHECK(EVP_EncryptInit_ex(gctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1);
+        CHECK(EVP_CIPHER_CTX_ctrl(gctx, EVP_CTRL_GCM_SET_IVLEN, 16, nullptr) == 1);
+        CHECK(EVP_EncryptInit_ex(gctx, nullptr, nullptr, sk.data(), iv.data()) == 1);
+        CHECK(EVP_EncryptUpdate(gctx, nullptr, &aad_l, reinterpret_cast<const uint8_t*>(aad_str.data()), 3) == 1);
+        CHECK(EVP_EncryptUpdate(gctx, ct.data(), &l1, reinterpret_cast<const uint8_t*>(plist_xml.data()), static_cast<int>(plist_xml.size())) == 1);
+        CHECK(EVP_EncryptFinal_ex(gctx, ct.data() + l1, &l2) == 1);
+        ct.resize(static_cast<size_t>(l1 + l2));
+        CHECK(EVP_CIPHER_CTX_ctrl(gctx, EVP_CTRL_GCM_GET_TAG, 16, tag.data()) == 1);
+        EVP_CIPHER_CTX_free(gctx);
+
+        Bytes envelope;
+        envelope.insert(envelope.end(), aad_str.begin(), aad_str.end());
+        envelope.insert(envelope.end(), iv.begin(), iv.end());
+        envelope.insert(envelope.end(), ct.begin(), ct.end());
+        envelope.insert(envelope.end(), tag.begin(), tag.end());
+
+        Bytes plain;
+        std::string gerr;
+        CHECK(AppleAuthClient::decrypt_gsa_et_gcm(sk, envelope, plain, &gerr));
+        auto parsed_et = Plist::parse(plain);
+        CHECK(parsed_et && parsed_et->get("t") && parsed_et->get("t")->get("com.apple.gs.xcode.auth"));
+        CHECK(parsed_et->get("t")->get("com.apple.gs.xcode.auth")->get("token")->as_string() == "GS_TOKEN_12345");
+        std::cout << "  [OK] Apple GSA apptokens XYZ AES-256-GCM (16-byte IV) decryption\n";
+    }
+
+    // 2e. Test Paid .p12 tough edge cases: -nomac, mismatched/missing localKeyID (cert in ca stack),
+    //     empty password, iOS smart-quote password, Base64-wrapped .p12, and ZIP with UTF-8 BOM / __MACOSX / bad profile!
+    {
+        SelfSignedTlsCert tls;
+        CHECK(Crypto::generate_self_signed_tls("Apple Distribution: EdgeCase Cert (EDGE9999)", {}, tls));
+        BIO* cbio = BIO_new_mem_buf(tls.cert_pem.data(), static_cast<int>(tls.cert_pem.size()));
+        X509* x = PEM_read_bio_X509(cbio, nullptr, nullptr, nullptr);
+        BIO_free(cbio);
+        BIO* kbio = BIO_new_mem_buf(tls.key_pem.data(), static_cast<int>(tls.key_pem.size()));
+        EVP_PKEY* pkey = PEM_read_bio_PrivateKey(kbio, nullptr, nullptr, nullptr);
+        BIO_free(kbio);
+        CHECK(x != nullptr && pkey != nullptr);
+
+        auto serialize_p12 = [](PKCS12* p) -> Bytes {
+            BIO* obio = BIO_new(BIO_s_mem());
+            i2d_PKCS12_bio(obio, p);
+            BUF_MEM* bp = nullptr;
+            BIO_get_mem_ptr(obio, &bp);
+            Bytes out(reinterpret_cast<uint8_t*>(bp->data), reinterpret_cast<uint8_t*>(bp->data) + bp->length);
+            BIO_free(obio);
+            return out;
+        };
+
+        // (a) No-MAC (-nomac, mac_iter = -1) .p12 -> decrypted via Layer 2 manual SafeBag unpacker!
+        {
+            PKCS12* nomac = PKCS12_create("nomac-pass", "NoMac Cert", pkey, x, nullptr, 0, 0, 0, -1, 0);
+            CHECK(nomac != nullptr);
+            Bytes b = serialize_p12(nomac);
+            PKCS12_free(nomac);
+            SigningCertificate out;
+            std::string perr;
+            CHECK(Crypto::parse_p12(b, "nomac-pass", out, &perr));
+            CHECK(out.common_name.find("EdgeCase Cert") != std::string::npos);
+            // Wrong password on -nomac MUST fail
+            CHECK(!Crypto::parse_p12(b, "definitely-wrong", out, &perr));
+        }
+
+        // (b) Missing localKeyID .p12 (cert inside ca stack instead of *cert in OpenSSL PKCS12_parse!)
+        {
+            STACK_OF(X509)* only_ca = sk_X509_new_null();
+            sk_X509_push(only_ca, X509_dup(x));
+            PKCS12* no_kid = PKCS12_create("kid'pass-1", "NoLocalKeyID", pkey, nullptr, only_ca, 0, 0, 0, 0, 0);
+            sk_X509_pop_free(only_ca, X509_free);
+            CHECK(no_kid != nullptr);
+            Bytes b = serialize_p12(no_kid);
+            PKCS12_free(no_kid);
+
+            SigningCertificate out;
+            std::string perr;
+            // Also verify iOS smart-quote (’) & smart-dash (–) normalization!
+            CHECK(Crypto::parse_p12(b, "kid\xE2\x80\x99pass\xE2\x80\x93" "1", out, &perr));
+            CHECK(out.common_name.find("EdgeCase Cert") != std::string::npos);
+
+            // Also verify Base64-wrapped .p12 auto-decoding!
+            std::string b64 = Plist::base64_encode(b.data(), b.size());
+            Bytes b64_bytes(b64.begin(), b64.end());
+            SigningCertificate out_b64;
+            CHECK(Crypto::parse_p12(b64_bytes, "kid'pass-1", out_b64, &perr));
+            CHECK(out_b64.common_name.find("EdgeCase Cert") != std::string::npos);
+        }
+
+        // (c) Empty password .p12
+        {
+            PKCS12* empty_p12 = PKCS12_create("", "EmptyPass", pkey, x, nullptr, 0, 0, 0, 0, 0);
+            CHECK(empty_p12 != nullptr);
+            Bytes b = serialize_p12(empty_p12);
+            PKCS12_free(empty_p12);
+            SigningCertificate out;
+            std::string perr;
+            CHECK(Crypto::parse_p12(b, "", out, &perr));
+        }
+
+        // (d) KravaSign .zip bundle with __MACOSX junk + UTF-8 BOM password.txt + RC2-40-CBC .p12 + .mobilecert
+        {
+            fs::path zsrc = tmp / "krava_zip_src";
+            fs::create_directories(zsrc / "__MACOSX");
+            std::ofstream(zsrc / "__MACOSX" / "._cert.p12", std::ios::binary) << "junk";
+
+            PKCS12* rc2_p12 = PKCS12_create("krava-bom-77", "KravaBOM", pkey, x, nullptr,
+                                            NID_pbe_WithSHA1And3_Key_TripleDES_CBC,
+                                            NID_pbe_WithSHA1And40BitRC2_CBC, 2048, 1, 0);
+            CHECK(rc2_p12 != nullptr);
+            Bytes rc2_bytes = serialize_p12(rc2_p12);
+            PKCS12_free(rc2_p12);
+            std::ofstream(zsrc / "cert.p12", std::ios::binary).write(
+                reinterpret_cast<const char*>(rc2_bytes.data()), static_cast<std::streamsize>(rc2_bytes.size()));
+
+            // UTF-8 BOM + quoted password
+            std::ofstream(zsrc / "password.txt", std::ios::binary) << "\xEF\xBB\xBFPassword: \"krava-bom-77\"\r\n";
+
+            PlistDict prof;
+            prof["UUID"] = PlistValue("AABBCCDD-1122-3344-5566-778899001122");
+            prof["Name"] = PlistValue("KravaBOM Profile");
+            prof["TeamName"] = PlistValue("KravaBOM Team");
+            prof["TeamIdentifier"] = PlistValue(PlistArray{PlistValue("EDGE9999")});
+            prof["ExpirationDate"] = PlistValue(PlistDate::from_unix_timestamp(static_cast<int64_t>(std::time(nullptr)) + 365LL * 86400LL));
+            std::string pxml = Plist::to_xml(PlistValue(prof), true);
+            std::ofstream(zsrc / "cert.mobilecert", std::ios::binary).write(pxml.data(), static_cast<std::streamsize>(pxml.size()));
+
+            std::string zip_ok = (tmp / "krava_bom.zip").string();
+            std::string zerr;
+            CHECK(ZipArchive::create_from_directory(zsrc.string(), zip_ok, 0, nullptr, &zerr));
+
+            Vault zv((tmp / "zip_vault").string());
+            SigningCertificate zcert;
+            CHECK(zv.import_cert_zip_bundle(zip_ok, "", zcert, &zerr));
+            CHECK(zcert.team_id == "EDGE9999");
+
+            // Now corrupt the .mobilecert and verify error is NOT falsely reported as wrong password!
+            std::ofstream(zsrc / "cert.mobilecert", std::ios::binary) << "not-a-valid-profile";
+            std::string zip_bad_prof = (tmp / "krava_bad_prof.zip").string();
+            CHECK(ZipArchive::create_from_directory(zsrc.string(), zip_bad_prof, 0, nullptr, &zerr));
+            std::string bad_err;
+            CHECK(!zv.import_cert_zip_bundle(zip_bad_prof, "", zcert, &bad_err));
+            CHECK(bad_err.find("wrong password") == std::string::npos);
+            CHECK(bad_err.find("mobileprovision") != std::string::npos || bad_err.find("plist") != std::string::npos);
+        }
+
+        X509_free(x);
+        EVP_PKEY_free(pkey);
+        std::cout << "  [OK] .p12 -nomac, missing localKeyID, smart-quotes, Base64, empty pass & ZIP BOM/__MACOSX tests\n";
     }
 
     // 3. Test Paid Cert (.p12 + .mobilecert), Mach-O Dylib Injection, Mach-O CMS Code Signing, IPA Patch & Repack!

@@ -136,11 +136,22 @@
     [inner addArrangedSubview:[SidelioTheme makeSectionHeader:@"Apple ID Gratuito (7 Giorni) & Anisette v3"]];
 
     _appleIdField = [SidelioTheme makeTextFieldWithPlaceholder:@"Apple ID (email@icloud.com)" secure:NO];
+    _appleIdField.keyboardType = UIKeyboardTypeEmailAddress;
     _applePassField = [SidelioTheme makeTextFieldWithPlaceholder:@"Password Apple ID" secure:YES];
     _anisetteField = [SidelioTheme makeTextFieldWithPlaceholder:@"Server Anisette v3" secure:NO];
+
+    [_appleIdField addTarget:self action:@selector(onAppleFieldsChanged) forControlEvents:UIControlEventEditingChanged];
+    [_applePassField addTarget:self action:@selector(onAppleFieldsChanged) forControlEvents:UIControlEventEditingChanged];
+
     auto &vault = [SidelioBridge shared].engine.vault();
-    if (!vault.accounts().empty()) {
+    if ([SidelioBridge shared].pendingAppleId.length > 0) {
+        _appleIdField.text = [SidelioBridge shared].pendingAppleId;
+    } else if (!vault.accounts().empty()) {
         _appleIdField.text = [NSString stringWithUTF8String:vault.accounts().front().apple_id.c_str()];
+        [SidelioBridge shared].pendingAppleId = _appleIdField.text;
+    }
+    if ([SidelioBridge shared].pendingApplePassword.length > 0) {
+        _applePassField.text = [SidelioBridge shared].pendingApplePassword;
     }
     _anisetteField.text = [NSString stringWithUTF8String:vault.anisette_server.c_str()];
 
@@ -148,12 +159,16 @@
     [inner addArrangedSubview:_applePassField];
     [inner addArrangedSubview:_anisetteField];
 
-    _clientModeSeg = [[UISegmentedControl alloc] initWithItems:@[@"Windows iCloud (-80045 Fix)", @"macOS Xcode"]];
+    _clientModeSeg = [[UISegmentedControl alloc] initWithItems:@[@"Windows / Auto (-80045 Fix)", @"macOS"]];
     _clientModeSeg.selectedSegmentIndex = vault.client_info_mode == 1 ? 1 : 0;
     _clientModeSeg.selectedSegmentTintColor = [SidelioTheme cardElevated];
     [_clientModeSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: [SidelioTheme textSecondary]} forState:UIControlStateNormal];
     [_clientModeSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: [SidelioTheme textPrimary]} forState:UIControlStateSelected];
     [inner addArrangedSubview:_clientModeSeg];
+
+    UIButton *loginBtn = [SidelioTheme makePrimaryButtonWithTitle:@"Accedi / Verifica Apple ID (2FA)"];
+    [loginBtn addTarget:self action:@selector(onTestAppleLogin) forControlEvents:UIControlEventTouchUpInside];
+    [inner addArrangedSubview:loginBtn];
 
     UIStackView *btnRow = [[UIStackView alloc] init];
     btnRow.axis = UILayoutConstraintAxisHorizontal;
@@ -274,6 +289,7 @@
 }
 
 - (void)presentFilePicker {
+    [self.view endEditing:YES];
     [SidelioTheme hapticLight];
     UIDocumentPickerViewController *picker = [SidelioBridge makeFilePickerWithDelegate:self];
     [self presentViewController:picker animated:YES completion:nil];
@@ -401,6 +417,11 @@
     [self reloadVaultUI];
 }
 
+- (void)onAppleFieldsChanged {
+    [SidelioBridge shared].pendingAppleId = _appleIdField.text;
+    [SidelioBridge shared].pendingApplePassword = _applePassField.text;
+}
+
 - (void)onSaveAppleId {
     [self.view endEditing:YES];
     [SidelioBridge shared].pendingAppleId = _appleIdField.text;
@@ -418,6 +439,72 @@
     [SidelioTheme hapticSuccess];
     _anisetteStatusLbl.text = @"Impostazioni Apple ID & Anisette salvate!";
     _anisetteStatusLbl.textColor = [SidelioTheme emerald];
+}
+
+- (void)onTestAppleLogin {
+    [self.view endEditing:YES];
+    NSString *aidStr = _appleIdField.text ?: @"";
+    NSString *pwStr = _applePassField.text ?: @"";
+    if (aidStr.length == 0 || pwStr.length == 0) {
+        [SidelioTheme hapticError];
+        _anisetteStatusLbl.text = @"Inserisci sia l'Apple ID che la Password prima di accedere.";
+        _anisetteStatusLbl.textColor = [SidelioTheme amber];
+        return;
+    }
+
+    [SidelioBridge shared].pendingAppleId = aidStr;
+    [SidelioBridge shared].pendingApplePassword = pwStr;
+    auto &vault = [SidelioBridge shared].engine.vault();
+    if (_anisetteField.text.length > 0) vault.anisette_server = [_anisetteField.text UTF8String];
+    vault.client_info_mode = (int)_clientModeSeg.selectedSegmentIndex;
+    vault.save();
+
+    std::string aid = [aidStr UTF8String];
+    std::string pw = [pwStr UTF8String];
+    _anisetteStatusLbl.text = @"Accesso Apple GrandSlam SRP-6a in corso...";
+    _anisetteStatusLbl.textColor = [SidelioTheme textSecondary];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        auto twofa = [self](const std::string &prompt) -> std::string {
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            __block NSString *enteredCode = nil;
+            NSString *msg = [NSString stringWithUTF8String:prompt.c_str()];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Apple ID 2FA"
+                                                                            message:msg
+                                                                     preferredStyle:UIAlertControllerStyleAlert];
+                [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+                    tf.placeholder = @"000000";
+                    tf.keyboardType = UIKeyboardTypeNumberPad;
+                }];
+                [ac addAction:[UIAlertAction actionWithTitle:@"Verifica" style:UIAlertActionStyleDefault handler:^(UIAlertAction *) {
+                    enteredCode = ac.textFields.firstObject.text;
+                    dispatch_semaphore_signal(sem);
+                }]];
+                [ac addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:^(UIAlertAction *) {
+                    enteredCode = nil;
+                    dispatch_semaphore_signal(sem);
+                }]];
+                [self presentViewController:ac animated:YES completion:nil];
+            });
+            dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+            return enteredCode ? std::string([enteredCode UTF8String]) : std::string{};
+        };
+
+        std::string err;
+        auto st = [SidelioBridge shared].engine.login_apple_id(aid, pw, twofa, nullptr, &err);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (st == sidelio::AuthStatus::Success) {
+                [SidelioTheme hapticSuccess];
+                self->_anisetteStatusLbl.text = @"Accesso riuscito! Sessione Apple ID attiva e verificata.";
+                self->_anisetteStatusLbl.textColor = [SidelioTheme emerald];
+            } else {
+                [SidelioTheme hapticError];
+                self->_anisetteStatusLbl.text = [NSString stringWithFormat:@"Errore login: %s", err.c_str()];
+                self->_anisetteStatusLbl.textColor = [SidelioTheme rose];
+            }
+        });
+    });
 }
 
 - (void)onTestAnisette {

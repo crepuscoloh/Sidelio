@@ -22,13 +22,22 @@ struct AppleAuthSession {
     std::string apple_id;
     std::string dsid;
     std::string adsid;
-    std::string identity_token; // idmsToken
+    std::string identity_token; // GsIdmsToken
     std::string gs_token;       // com.apple.gs.xcode.auth token
     std::string sk;             // SRP session key (hex)
-    std::string c_cookie;
+    Bytes sk_raw;               // Raw 32-byte sk from decrypted spd
+    Bytes spd_c;                // Raw binary cookie c from decrypted spd (used by apptokens)
+    std::string c_cookie;       // String cookie c from init response
     AnisetteData anisette;
     ClientInfoMode client_mode = ClientInfoMode::WindowsICloud;
     std::string anisette_server;
+};
+
+struct SrpClientProof {
+    Bytes A;           // 256-byte big-endian g^a mod N
+    Bytes K;           // 32-byte SHA-256(pad256(S))
+    Bytes M1;          // 32-byte client proof
+    Bytes expected_M2; // 32-byte expected server proof
 };
 
 struct AppleTeam {
@@ -59,8 +68,8 @@ using TwoFactorCallback = std::function<std::string(const std::string& /*prompt*
 
 class AppleAuthClient {
 public:
-    // Authenticate with Apple GrandSlam (https://gsa.apple.com/grandslam/GsService2) using RFC 5054 SRP-6a (2048-bit)
-    // Automatically handles PBKDF2-HMAC-SHA256 (s2k / s2k_fo), SPD AES-256-CBC decryption, and 2FA trusted device / SMS!
+    // Authenticate with Apple GrandSlam (https://gsa.apple.com/grandslam/GsService2) using Apple corecrypto SRP-6a (2048-bit, NoUsernameInX)
+    // Automatically handles PBKDF2-HMAC-SHA256 (s2k / s2k_fo), SPD AES-256-CBC decryption, 2FA trusted device / SMS, and XYZ AES-256-GCM apptokens!
     static AuthStatus login(const std::string& apple_id,
                             const std::string& password,
                             const std::vector<std::string>& anisette_servers,
@@ -69,6 +78,11 @@ public:
                             AppleAuthSession& out_session,
                             const LogCallback& log = nullptr,
                             std::string* err = nullptr);
+
+    // Trigger 2FA challenge notification on trusted Apple devices (or SMS)
+    static bool request_2fa_code(const AppleAuthSession& session,
+                                 bool use_sms = false,
+                                 std::string* err = nullptr);
 
     // Submit 6-digit 2FA code for an ongoing session
     static bool submit_2fa_code(AppleAuthSession& session,
@@ -144,11 +158,26 @@ public:
                                   const LogCallback& log = nullptr,
                                   std::string* err = nullptr);
 
-    // Exposed SRP-6a primitives for deterministic unit testing
+    // Exposed SRP-6a & GSA decryption primitives for deterministic unit testing
     static Bytes srp_password_digest(const std::string& password,
                                      const Bytes& salt,
                                      int iterations,
                                      bool legacy_s2k_fo);
+
+    static bool srp_compute_client_proof(const std::string& apple_id,
+                                         const std::string& password,
+                                         const Bytes& a_secret,
+                                         const Bytes& salt,
+                                         int iterations,
+                                         bool legacy_s2k_fo,
+                                         const Bytes& B_server,
+                                         SrpClientProof& out_proof,
+                                         std::string* err = nullptr);
+
+    static bool decrypt_gsa_et_gcm(const Bytes& sk_raw,
+                                   const Bytes& encrypted_token,
+                                   Bytes& out_plaintext,
+                                   std::string* err = nullptr);
 };
 
 } // namespace sidelio

@@ -502,12 +502,17 @@ void render_studio_page(AppState& s, float /*time_sec*/) {
             ImGui::SetNextItemWidth(-1);
             ImGui::InputTextWithHint("##aid", "nome@icloud.com", s.apple_id, sizeof(s.apple_id));
             ImGui::TextColored(colors::kVecMuted, "Password");
-            ImGui::SetNextItemWidth(-1);
-            ImGui::InputTextWithHint("##apw", "••••••••••••", s.apple_password, sizeof(s.apple_password), ImGuiInputTextFlags_Password);
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 76.0f);
+            ImGui::InputTextWithHint("##apw", "••••••••••••", s.apple_password, sizeof(s.apple_password),
+                                     s.show_apple_pass ? 0 : ImGuiInputTextFlags_Password);
+            ImGui::SameLine();
+            if (glass_button(s.show_apple_pass ? s.tr("Nascondi", "Hide") : s.tr("Mostra", "Show"), ImVec2(68, 30))) {
+                s.show_apple_pass = !s.show_apple_pass;
+            }
             ImGui::PushFont(s.fonts.small_text);
             ImGui::TextColored(colors::kVecMuted, "%s",
-                               s.tr("Autenticazione SRP-6a locale + Anisette v3 (fix -80045 attivo).",
-                                    "Local SRP-6a GrandSlam auth + Anisette v3 (-80045 fix active)."));
+                               s.tr("Autenticazione SRP-6a Apple + Anisette v3 (fix -80045 attivo).",
+                                    "Apple SRP-6a GrandSlam auth + Anisette v3 (-80045 fix active)."));
             ImGui::PopFont();
         } else {
             const auto& certs = s.engine.vault().certificates();
@@ -642,11 +647,16 @@ void render_vault_page(AppState& s) {
 
     ImGui::Spacing();
     ImGui::TextColored(colors::kVecMuted, "%s", s.tr("Oppure importa manualmente .p12 + .mobileprovision / .mobilecert:", "Or import .p12 + .mobileprovision / .mobilecert manually:"));
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.44f);
     ImGui::InputTextWithHint("##clabel", s.tr("Nome certificato (es. KravaSign 2026)", "Cert label (e.g. KravaSign 2026)"), s.import_label, sizeof(s.import_label));
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(-1);
-    ImGui::InputTextWithHint("##cpass", s.tr("Password .p12", ".p12 Password"), s.import_p12_pass, sizeof(s.import_p12_pass), ImGuiInputTextFlags_Password);
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 76.0f);
+    ImGui::InputTextWithHint("##cpass", s.tr("Password .p12", ".p12 Password"), s.import_p12_pass, sizeof(s.import_p12_pass),
+                             s.show_p12_pass ? 0 : ImGuiInputTextFlags_Password);
+    ImGui::SameLine();
+    if (glass_button(s.show_p12_pass ? s.tr("Nascondi", "Hide") : s.tr("Mostra", "Show"), ImVec2(68, 30))) {
+        s.show_p12_pass = !s.show_p12_pass;
+    }
 
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 108.0f);
     ImGui::InputTextWithHint("##cp12", "certificate.p12", s.import_p12_path, sizeof(s.import_p12_path));

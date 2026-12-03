@@ -29,9 +29,12 @@ public:
     static Bytes pbkdf2_hmac_sha256(const Bytes& password, const Bytes& salt, int iterations, size_t key_len);
     static Bytes aes256_cbc_decrypt(const Bytes& key, const Bytes& iv, const Bytes& ciphertext, bool* ok = nullptr);
     static Bytes aes256_cbc_encrypt(const Bytes& key, const Bytes& iv, const Bytes& plaintext, bool* ok = nullptr);
+    static Bytes aes256_gcm_decrypt(const Bytes& key, const Bytes& iv, const Bytes& aad,
+                                    const Bytes& ciphertext, const Bytes& tag, bool* ok = nullptr);
     static Bytes random_bytes(size_t count);
     static std::string to_hex(const Bytes& data, bool upper = false);
     static std::string random_uuid_upper();
+    static bool legacy_provider_loaded();
 
     // Generate RSA-2048 keypair and X.509 CSR for Apple Developer Portal
     static bool generate_rsa_csr(const std::string& common_name,

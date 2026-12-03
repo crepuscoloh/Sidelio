@@ -7,15 +7,15 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v1.1.1)'
+        description: 'Release tag name (e.g. v1.1.2)'
         required: true
-        default: 'v1.1.1'
+        default: 'v1.1.2'
 
 permissions:
   contents: write
 
 env:
-  SIDELIO_VERSION: "1.1.1"
+  SIDELIO_VERSION: "1.1.2"
 
 jobs:
   build-linux:
@@ -261,27 +261,32 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
           fi
           cat > release_notes.md <<'EOF'
-          ## 🖤 Sidelio v1.1.1 — Hotfix Certificati `.p12` Legacy (KravaSign / MapleSign / Apple Keychain)
+          ## 🖤 Sidelio v1.1.2 — Fix Completo Password Certificati Paid (`.p12`) & Apple ID Gratuiti (SRP-6a + 2FA)
 
           Creato da **crepuscolo**.
 
-          ### 🔧 Fix Critico Importazione Certificati `.p12` (`error:0308010C`)
-          - **Risolto `error:0308010C:digital envelope routines::unsupported`** durante l'importazione di certificati `.p12` (KravaSign, MapleSign, Apple Keychain, Signulous, ESign) cifrati con algoritmi PKCS#12 legacy (`RC2-40-CBC` / `PBE-SHA1-RC2-40` / `3DES` / `RC4`):
-            - Caricamento automatico di entrambi i provider OpenSSL 3 **`default` + `legacy`** in `sidelio_core` (`Crypto::parse_p12`)
-            - **iOS On-Device**: OpenSSL 3.3.2 statico ricompilato con `no-shared no-module` per integrare `ossl_legacy_provider_init` direttamente dentro `libcrypto.a`
-            - **Windows & macOS**: inclusi `legacy.dll` / `legacy.dylib` nei pacchetti ufficiali con auto-discovery da `ossl-modules`
-            - Migliorata l'estrazione automatica delle password dai file `.txt` nei pacchetti `.zip` (incluso formato `Password: <valore>`) e retry automatico su spazi/newline residui
+          ### 🔐 Fix Critici Apple ID Gratuito (Certificati 7 Giorni)
+          - **Risolto il falso errore "Apple ID o password errati" su Apple GrandSlam (`GsService2`)**:
+            - Implementato esattamente il protocollo Apple `corecrypto` SRP-6a (`NoUsernameInX`: `x = SHA256(salt || SHA256(":" || pbkdf2))`) e padding a 256 byte per `g`, `A`, `B`, `S` in `H(g)`, `K`, `M1` e verifica `M2`
+            - Normalizzazione automatica (trim + lowercase) dell'Apple ID prima del calcolo `H(I)`
+            - Aggiunti tutti gli header Anisette v3 anche nel dizionario `cpd`, `Connection: close`, failover automatico tra server Anisette (`ani.jkcoxson.com`, `ani2.stikstore.app`, `ani.sidestore.io`, ecc.) con supporto `/v3/client_info` (fix `-80045` / HTTP 503)
+            - Flusso **2FA completo** (`/auth/verify/trusteddevice` -> `/grandslam/GsService2/validate` -> re-login) e decifratura reale AES-256-GCM (`XYZ` + IV 16 byte) del token `com.apple.gs.xcode.auth`
+            - **Nuovo su iOS**: pulsante **"Accedi / Verifica Apple ID (2FA)"** nella scheda Certificati, sincronizzazione live dei campi e richiesta automatica delle credenziali se mancanti in fase di firma
 
-          ### ✨ Incluso da v1.1.0 (Stealth Carbon)
-          - Fix completo selezione file iOS (`UIDocumentPickerViewController` `asCopy:YES` + UTI completi)
-          - Tema **Clean Nero & Grigio ("Stealth Carbon")** su iOS e Desktop
-          - Libreria IPA Locale iOS, Download IPA da URL, Deep IPA Inspector, Clona App (2x), Strip Min iOS (14.0), Rimuovi URL Schemes, Supporto iPad, Compressione Ultra-Fast Store (`0`), Export IPA Firmata e Certificate Inspector
+          ### 🔑 Fix Critici Certificati a Pagamento (`.p12` + `.mobilecert` / `.mobileprovision` / `.zip`)
+          - **Nuovo decoder PKCS#12 a 4 livelli (`Crypto::parse_p12`)**:
+            1. **Fix `localKeyID` mancante/non corrispondente**: quando OpenSSL `PKCS12_parse` mette il certificato nello stack CA lasciando `cert == NULL`, Sidelio ora trova automaticamente la coppia chiave/certificato tramite `X509_check_private_key`
+            2. **Unpacker manuale `PKCS12_unpack_authsafes`**: gestisce file `.p12` senza MAC (`-nomac`), MAC danneggiato, bag con password miste e `SafeContentsBag` annidati
+            3. **Motore nativo iOS `Security.framework` (`SecPKCS12Import`)**: fallback nativo Apple su iPhone/iPad (stesso engine di Impostazioni iOS, Feather ed ESign) con supporto chiavi RSA ed EC
+            4. **Auto-normalizzazione & ZIP fix**: decodifica `.p12` in Base64, normalizza virgolette/trattini smart di iOS, ignora `__MACOSX`, rimuove UTF-8 BOM e virgolette da `password.txt`, e valida `.mobileprovision`/`.mobilecert` prima di testare le password (mai più errori profilo mascherati da password errata!)
+          - **UX Password migliorata**: disabilitate smart quotes/dashes su iOS e aggiunto pulsante **Mostra/Nascondi password (occhio)** sia su iOS che su Desktop
+          - **Persistenza iOS**: recupero automatico dei certificati salvati nel Vault anche dopo aggiornamenti dell'app
 
           ### 📦 File allegati
-          - **iOS On-Device**: `Sidelio-v1.1.1-iOS-OnDevice.ipa`
-          - **Windows x64**: `Sidelio-v1.1.1-Windows-x64.zip`
-          - **macOS Apple Silicon**: `Sidelio-v1.1.1-macOS-arm64.dmg`
-          - **Linux x86_64**: `Sidelio-v1.1.1-Linux-x86_64.tar.gz` & `Sidelio-v1.1.1-Linux-x86_64.deb`
+          - **iOS On-Device**: `Sidelio-v1.1.2-iOS-OnDevice.ipa`
+          - **Windows x64**: `Sidelio-v1.1.2-Windows-x64.zip`
+          - **macOS Apple Silicon**: `Sidelio-v1.1.2-macOS-arm64.dmg`
+          - **Linux x86_64**: `Sidelio-v1.1.2-Linux-x86_64.tar.gz` & `Sidelio-v1.1.2-Linux-x86_64.deb`
           - **Checksums**: `SHA256SUMS.txt`
           EOF
 

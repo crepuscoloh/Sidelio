@@ -76,7 +76,10 @@
     tf.secureTextEntry = secure;
     tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
     tf.autocorrectionType = UITextAutocorrectionTypeNo;
-    tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    tf.spellCheckingType = UITextSpellCheckingTypeNo;
+    tf.smartQuotesType = UITextSmartQuotesTypeNo;
+    tf.smartDashesType = UITextSmartDashesTypeNo;
+    tf.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
     tf.layer.cornerRadius = 10.0;
     tf.layer.borderWidth = 1.0;
     tf.layer.borderColor = [self cardBorder].CGColor;
@@ -85,6 +88,32 @@
     tf.attributedPlaceholder = [[NSAttributedString alloc]
         initWithString:placeholder
             attributes:@{NSForegroundColorAttributeName: [self textMuted]}];
+
+    if (secure) {
+        UIButton *eyeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        eyeBtn.frame = CGRectMake(0, 0, 38, 36);
+        eyeBtn.tintColor = [self textSecondary];
+        [eyeBtn setImage:[UIImage systemImageNamed:@"eye"] forState:UIControlStateNormal];
+        __weak UITextField *weakTf = tf;
+        __weak UIButton *weakBtn = eyeBtn;
+        [eyeBtn addAction:[UIAction actionWithHandler:^(__kindof UIAction * _Nonnull action) {
+            (void)action;
+            UITextField *strongTf = weakTf;
+            UIButton *strongBtn = weakBtn;
+            if (!strongTf || !strongBtn) return;
+            NSString *existing = strongTf.text;
+            strongTf.secureTextEntry = !strongTf.secureTextEntry;
+            // Preserve current text cursor cleanly across secureTextEntry toggles on iOS
+            strongTf.text = @"";
+            strongTf.text = existing;
+            NSString *iconName = strongTf.secureTextEntry ? @"eye" : @"eye.slash";
+            [strongBtn setImage:[UIImage systemImageNamed:iconName] forState:UIControlStateNormal];
+        }] forControlEvents:UIControlEventTouchUpInside];
+        tf.rightView = eyeBtn;
+        tf.rightViewMode = UITextFieldViewModeAlways;
+    } else {
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }
 
     UIToolbar *bar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 40)];
     bar.barStyle = UIBarStyleBlack;

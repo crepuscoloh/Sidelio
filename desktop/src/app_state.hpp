@@ -80,11 +80,13 @@ struct AppState {
     int selected_cert_idx = 0;
     char apple_id[192]{};
     char apple_password[192]{};
+    bool show_apple_pass = false;
 
     // Cert Vault import fields
     char import_label[128]{};
     char import_p12_path[512]{};
     char import_p12_pass[128]{};
+    bool show_p12_pass = false;
     char import_prov_path[512]{};
     std::string vault_feedback;
     bool vault_feedback_err = false;

@@ -45,6 +45,33 @@ std::string utc_now_iso8601() {
 
 } // namespace
 
+std::string AnisetteData::effective_client_info(ClientInfoMode mode,
+                                                const std::string& custom_client_info) const {
+    if (mode == ClientInfoMode::Custom && !custom_client_info.empty()) {
+        return custom_client_info;
+    }
+    if (mode == ClientInfoMode::MacXcode) {
+        return "<MacBookPro18,1> <macOS;15.2;24C101> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
+    }
+    // Prefer the exact Client-Info reported by the Anisette v3 server so it matches its ADI provenance
+    // (critical to avoid Apple GSA -80045 / HTTP 503!). Normalize legacy Xcode tag if present.
+    if (!client_info.empty() && client_info.find("com.apple.dt.Xcode") == std::string::npos) {
+        return client_info;
+    }
+    return "<PC> <Windows;6.2(0,0);9200> <com.apple.AuthKit/1 (com.apple.iTunes/12.12.4.1)>";
+}
+
+std::string AnisetteData::effective_user_agent(ClientInfoMode mode) const {
+    if (mode != ClientInfoMode::MacXcode && !user_agent.empty() &&
+        user_agent.find("Xcode") == std::string::npos) {
+        return user_agent;
+    }
+    if (mode == ClientInfoMode::MacXcode) {
+        return "akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0";
+    }
+    return "akd/1.0 CFNetwork/808.1.4";
+}
+
 std::map<std::string, std::string> AnisetteData::to_headers(ClientInfoMode mode,
                                                             const std::string& custom_client_info) const {
     std::map<std::string, std::string> h;
@@ -53,30 +80,21 @@ std::map<std::string, std::string> AnisetteData::to_headers(ClientInfoMode mode,
     h["X-Apple-I-MD-RINFO"] = routing_info.empty() ? "17106176" : routing_info;
     h["X-Mme-Device-Id"] = device_id.empty() ? Crypto::random_uuid_upper() : device_id;
     if (!local_user_id.empty()) h["X-Apple-I-MD-LU"] = local_user_id;
-    if (!serial_number.empty()) h["X-Apple-I-SRL-NO"] = serial_number;
+    h["X-Apple-I-SRL-NO"] = serial_number.empty() ? "0" : serial_number;
     h["X-Apple-I-Client-Time"] = timestamp.empty() ? utc_now_iso8601() : timestamp;
     h["X-Apple-Locale"] = locale.empty() ? "en_US" : locale;
     h["X-Apple-I-TimeZone"] = timezone.empty() ? "UTC" : timezone;
-
-    // Late-2026 GSA -80045 workaround: Windows iCloud Client-Info avoids virtualized macOS ADI rejection
-    if (mode == ClientInfoMode::Custom && !custom_client_info.empty()) {
-        h["X-Mme-Client-Info"] = custom_client_info;
-    } else if (mode == ClientInfoMode::MacXcode) {
-        h["X-Mme-Client-Info"] =
-            "<MacBookPro18,1> <macOS;15.2;24C101> <com.apple.AuthKit/1 (com.apple.dt.Xcode/3594.4.19)>";
-    } else {
-        h["X-Mme-Client-Info"] =
-            "<PC> <Windows;6.2(0,0);9200> <com.apple.AuthKit/1 (com.apple.iCloud/7.21.0.23)>";
-    }
+    h["X-MMe-Client-Info"] = effective_client_info(mode, custom_client_info);
     return h;
 }
 
 std::vector<std::string> AnisetteClient::default_servers() {
     return {
-        "https://mac-ani.jkcoxson.com",
+        "https://ani.jkcoxson.com",
+        "https://ani2.stikstore.app",
         "https://ani.sidestore.io",
+        "https://mac-ani.jkcoxson.com",
         "https://ani.npeg.us",
-        "https://anisette.crystall1ne.dev",
     };
 }
 
@@ -97,8 +115,9 @@ bool AnisetteClient::fetch(const std::string& server_url,
     cli.enable_server_certificate_verification(false);
 
     httplib::Headers hdrs = {
-        {"User-Agent", "Sidelio/1.0 (Anisette-v3)"},
+        {"User-Agent", "Sidelio/1.1 (Anisette-v3)"},
         {"Accept", "application/json"},
+        {"Connection", "close"},
     };
     auto res = cli.Get(path, hdrs);
     if (!res) {
@@ -112,26 +131,48 @@ bool AnisetteClient::fetch(const std::string& server_url,
 
     try {
         auto j = nlohmann::json::parse(res->body);
-        auto get_str = [&](const char* k1, const char* k2 = nullptr) -> std::string {
-            if (j.contains(k1) && j[k1].is_string()) return j[k1].get<std::string>();
-            if (k2 && j.contains(k2) && j[k2].is_string()) return j[k2].get<std::string>();
+        auto get_str = [&](std::initializer_list<const char*> keys) -> std::string {
+            for (const char* k : keys) {
+                if (k && j.contains(k) && j[k].is_string()) return j[k].get<std::string>();
+            }
             return {};
         };
-        out_data.machine_id    = get_str("X-Apple-I-MD-M", "machine_id");
-        out_data.one_time_pwd  = get_str("X-Apple-I-MD", "one_time_password");
-        out_data.routing_info  = get_str("X-Apple-I-MD-RINFO", "routing_info");
-        out_data.device_id     = get_str("X-Mme-Device-Id", "device_id");
-        out_data.local_user_id = get_str("X-Apple-I-MD-LU", "local_user_id");
-        out_data.serial_number = get_str("X-Apple-I-SRL-NO", "serial");
-        out_data.timestamp     = get_str("X-Apple-I-Client-Time", "timestamp");
-        out_data.locale        = get_str("X-Apple-Locale", "locale");
-        out_data.timezone      = get_str("X-Apple-I-TimeZone", "timezone");
-        out_data.client_info   = get_str("X-Mme-Client-Info", "client_info");
+        out_data.machine_id    = get_str({"X-Apple-I-MD-M", "machine_id"});
+        out_data.one_time_pwd  = get_str({"X-Apple-I-MD", "one_time_password"});
+        out_data.routing_info  = get_str({"X-Apple-I-MD-RINFO", "routing_info"});
+        out_data.device_id     = get_str({"X-Mme-Device-Id", "X-MMe-Device-Id", "device_id"});
+        out_data.local_user_id = get_str({"X-Apple-I-MD-LU", "local_user_id"});
+        out_data.serial_number = get_str({"X-Apple-I-SRL-NO", "serial"});
+        out_data.timestamp     = get_str({"X-Apple-I-Client-Time", "timestamp"});
+        out_data.locale        = get_str({"X-Apple-Locale", "locale"});
+        out_data.timezone      = get_str({"X-Apple-I-TimeZone", "timezone"});
+        out_data.client_info   = get_str({"X-MMe-Client-Info", "X-Mme-Client-Info", "client_info"});
+        out_data.user_agent    = get_str({"user_agent", "User-Agent"});
 
         if (out_data.machine_id.empty() || out_data.one_time_pwd.empty()) {
             if (err) *err = "Anisette JSON response missing X-Apple-I-MD / X-Apple-I-MD-M";
             return false;
         }
+
+        // Best-effort probe of Anisette v3 /v3/client_info if root response omitted client_info
+        if (out_data.client_info.empty()) {
+            httplib::Client ci_cli(host);
+            ci_cli.set_connection_timeout(3);
+            ci_cli.set_read_timeout(4);
+            ci_cli.enable_server_certificate_verification(false);
+            if (auto ci_res = ci_cli.Get("/v3/client_info", hdrs); ci_res && ci_res->status == 200) {
+                try {
+                    auto cj = nlohmann::json::parse(ci_res->body);
+                    if (cj.contains("client_info") && cj["client_info"].is_string()) {
+                        out_data.client_info = cj["client_info"].get<std::string>();
+                    }
+                    if (cj.contains("user_agent") && cj["user_agent"].is_string()) {
+                        out_data.user_agent = cj["user_agent"].get<std::string>();
+                    }
+                } catch (...) {}
+            }
+        }
+
         out_data.valid = true;
         return true;
     } catch (const std::exception& ex) {

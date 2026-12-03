@@ -5,7 +5,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="${1:-$ROOT_DIR/build_ios}"
-OUT_IPA="${2:-$ROOT_DIR/Sidelio-v1.1.1-iOS-OnDevice.ipa}"
+OUT_IPA="${2:-$ROOT_DIR/Sidelio-v1.1.2-iOS-OnDevice.ipa}"
 OPENSSL_VER="3.3.2"
 
 mkdir -p "$BUILD_DIR"
@@ -69,6 +69,13 @@ for src in "$ROOT_DIR"/core/src/*.cpp; do
     base="$(basename "$src" .cpp)"
     echo "  CXX $base.cpp"
     "$CXX" "${COMMON_FLAGS[@]}" -std=c++20 -c "$src" -o "$OBJ_DIR/core_${base}.o"
+    CORE_OBJS+=("$OBJ_DIR/core_${base}.o")
+done
+for src in "$ROOT_DIR"/core/src/*.mm; do
+    [ -f "$src" ] || continue
+    base="$(basename "$src" .mm)"
+    echo "  OBJCXX $base.mm"
+    "$CXX" "${COMMON_FLAGS[@]}" -std=c++20 -fobjc-arc -x objective-c++ -c "$src" -o "$OBJ_DIR/core_${base}.o"
     CORE_OBJS+=("$OBJ_DIR/core_${base}.o")
 done
 

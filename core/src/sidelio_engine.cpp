@@ -7,6 +7,8 @@
 #include "sidelio/macho_signer.hpp"
 #include "sidelio/zip_archive.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <ctime>
 #include <filesystem>
@@ -14,6 +16,19 @@
 namespace fs = std::filesystem;
 
 namespace sidelio {
+
+namespace {
+std::string norm_apple_id_key(std::string s) {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+    size_t i = 0;
+    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+    s = s.substr(i);
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return s;
+}
+} // namespace
 
 SidelioEngine::SidelioEngine(const std::string& data_dir) : vault_(data_dir) {}
 SidelioEngine::~SidelioEngine() { local_relay_.stop(); }
@@ -31,6 +46,7 @@ AuthStatus SidelioEngine::login_apple_id(const std::string& apple_id,
                                          const TwoFactorCallback& two_factor_cb,
                                          const LogCallback& log,
                                          std::string* err) {
+    std::string id_key = norm_apple_id_key(apple_id);
     std::vector<std::string> servers;
     if (!vault_.anisette_server.empty()) servers.push_back(vault_.anisette_server);
     for (const auto& s : AnisetteClient::default_servers()) {
@@ -39,12 +55,12 @@ AuthStatus SidelioEngine::login_apple_id(const std::string& apple_id,
 
     auto mode = (vault_.client_info_mode == 1) ? ClientInfoMode::MacXcode : ClientInfoMode::WindowsICloud;
     AppleAuthSession session;
-    AuthStatus st = AppleAuthClient::login(apple_id, password, servers, mode, two_factor_cb, session, log, err);
+    AuthStatus st = AppleAuthClient::login(id_key, password, servers, mode, two_factor_cb, session, log, err);
     if (st == AuthStatus::Success) {
-        apple_sessions_[apple_id] = session;
+        apple_sessions_[id_key] = session;
 
         AppleAccount acc;
-        acc.apple_id = apple_id;
+        acc.apple_id = id_key;
         acc.anisette_server = session.anisette_server;
         acc.last_login = static_cast<int64_t>(std::time(nullptr));
 
@@ -60,11 +76,11 @@ AuthStatus SidelioEngine::login_apple_id(const std::string& apple_id,
 }
 
 bool SidelioEngine::has_active_apple_session(const std::string& apple_id) const {
-    return apple_sessions_.find(apple_id) != apple_sessions_.end();
+    return apple_sessions_.find(norm_apple_id_key(apple_id)) != apple_sessions_.end();
 }
 
 const AppleAuthSession* SidelioEngine::get_apple_session(const std::string& apple_id) const {
-    auto it = apple_sessions_.find(apple_id);
+    auto it = apple_sessions_.find(norm_apple_id_key(apple_id));
     return (it == apple_sessions_.end()) ? nullptr : &it->second;
 }
 
