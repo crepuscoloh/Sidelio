@@ -1,9 +1,14 @@
 #import "SidelioBridge.h"
+#import <AVFoundation/AVFoundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <cstring>
 #include <memory>
 
 @implementation SidelioBridge {
     std::unique_ptr<sidelio::SidelioEngine> _engine;
+    UIBackgroundTaskIdentifier _bgTaskId;
+    AVAudioEngine *_keepAliveAudioEngine;
+    AVAudioSourceNode *_keepAliveSilenceNode;
 }
 
 + (instancetype)shared {
@@ -18,6 +23,7 @@
 - (instancetype)init {
     self = [super init];
     if (self) {
+        _bgTaskId = UIBackgroundTaskInvalid;
         NSString *docs = [self documentsDir];
         NSString *vaultDir = [docs stringByAppendingPathComponent:@"SidelioVault"];
         [[NSFileManager defaultManager] createDirectoryAtPath:vaultDir
@@ -29,12 +35,111 @@
                                                    attributes:nil
                                                         error:nil];
         _engine = std::make_unique<sidelio::SidelioEngine>([vaultDir UTF8String]);
-        _onDeviceEngineMode = _engine->vault().certificates().empty() ? 0 : 1;
+        // Always default to 0 = KSign Zero-Pair (no pairing file, no VPN required!)
+        _onDeviceEngineMode = 0;
         if (!_engine->vault().accounts().empty()) {
             _pendingAppleId = [NSString stringWithUTF8String:_engine->vault().accounts().front().apple_id.c_str()];
         }
     }
     return self;
+}
+
+- (void)startInstallBackgroundKeepAlive {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self startInstallBackgroundKeepAlive]; });
+        return;
+    }
+
+    UIApplication *app = [UIApplication sharedApplication];
+    if (_bgTaskId != UIBackgroundTaskInvalid) {
+        [app endBackgroundTask:_bgTaskId];
+        _bgTaskId = UIBackgroundTaskInvalid;
+    }
+    __weak SidelioBridge *weakSelf = self;
+    _bgTaskId = [app beginBackgroundTaskWithName:@"SidelioKSignInstall" expirationHandler:^{
+        SidelioBridge *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        if (strongSelf->_bgTaskId != UIBackgroundTaskInvalid) {
+            [[UIApplication sharedApplication] endBackgroundTask:strongSelf->_bgTaskId];
+            strongSelf->_bgTaskId = UIBackgroundTaskInvalid;
+        }
+    }];
+
+    // KSign / Feather silent audio keep-alive (MixWithOthers never pauses the user's music!)
+    if (_keepAliveAudioEngine && _keepAliveAudioEngine.isRunning) {
+        return;
+    }
+    @try {
+        AVAudioSession *session = [AVAudioSession sharedInstance];
+        NSError *err = nil;
+        [session setCategory:AVAudioSessionCategoryPlayback
+                 withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                       error:&err];
+        [session setActive:YES error:&err];
+
+        AVAudioFormat *fmt = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:44100.0 channels:1];
+        if (!fmt) return;
+
+        _keepAliveSilenceNode = [[AVAudioSourceNode alloc] initWithFormat:fmt renderBlock:^OSStatus(
+            BOOL *isSilence,
+            const AudioTimeStamp *timestamp,
+            AVAudioFrameCount frameCount,
+            AudioBufferList *outputData) {
+            (void)timestamp;
+            (void)frameCount;
+            if (isSilence) *isSilence = YES;
+            if (outputData) {
+                for (UInt32 i = 0; i < outputData->mNumberBuffers; ++i) {
+                    AudioBuffer *buf = &outputData->mBuffers[i];
+                    if (buf->mData && buf->mDataByteSize > 0) {
+                        std::memset(buf->mData, 0, buf->mDataByteSize);
+                    }
+                }
+            }
+            return noErr;
+        }];
+
+        _keepAliveAudioEngine = [[AVAudioEngine alloc] init];
+        [_keepAliveAudioEngine attachNode:_keepAliveSilenceNode];
+        [_keepAliveAudioEngine connect:_keepAliveSilenceNode
+                                    to:_keepAliveAudioEngine.mainMixerNode
+                                format:fmt];
+        _keepAliveAudioEngine.mainMixerNode.outputVolume = 0.0f;
+        [_keepAliveAudioEngine prepare];
+        [_keepAliveAudioEngine startAndReturnError:&err];
+    } @catch (NSException *) {
+        _keepAliveAudioEngine = nil;
+        _keepAliveSilenceNode = nil;
+    }
+}
+
+- (void)stopInstallBackgroundKeepAlive {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self stopInstallBackgroundKeepAlive]; });
+        return;
+    }
+
+    @try {
+        if (_keepAliveAudioEngine) {
+            [_keepAliveAudioEngine stop];
+            if (_keepAliveSilenceNode) {
+                [_keepAliveAudioEngine detachNode:_keepAliveSilenceNode];
+            }
+            _keepAliveAudioEngine = nil;
+            _keepAliveSilenceNode = nil;
+            [[AVAudioSession sharedInstance] setActive:NO
+                                           withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+                                                 error:nil];
+        }
+    } @catch (NSException *) {
+        _keepAliveAudioEngine = nil;
+        _keepAliveSilenceNode = nil;
+    }
+
+    if (_bgTaskId != UIBackgroundTaskInvalid) {
+        [[UIApplication sharedApplication] endBackgroundTask:_bgTaskId];
+        _bgTaskId = UIBackgroundTaskInvalid;
+    }
 }
 
 - (sidelio::SidelioEngine &)engine {

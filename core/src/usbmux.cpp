@@ -1,4 +1,5 @@
 #include "sidelio/usbmux.hpp"
+#include "json.hpp"
 
 #include <cstring>
 #include <fstream>
@@ -92,28 +93,134 @@ std::string decode_sockaddr_bytes(const Bytes& raw) {
 
 } // namespace
 
+namespace {
+
+Bytes extract_pem_or_bytes_from_string(const std::string& s) {
+    if (s.empty()) return {};
+    if (s.find("-----BEGIN") != std::string::npos) {
+        return Bytes(s.begin(), s.end());
+    }
+    Bytes dec = Plist::base64_decode(s);
+    if (!dec.empty()) return dec;
+    return Bytes(s.begin(), s.end());
+}
+
+Bytes extract_plist_bytes_field(const PlistValue* dict, std::initializer_list<const char*> keys) {
+    if (!dict) return {};
+    for (const char* k : keys) {
+        if (auto* v = dict->get(k)) {
+            if (v->is_bytes() && !v->as_bytes().empty()) return v->as_bytes();
+            if (v->is_string() && !v->as_string().empty()) return extract_pem_or_bytes_from_string(v->as_string());
+        }
+    }
+    return {};
+}
+
+std::string extract_plist_string_field(const PlistValue* dict, std::initializer_list<const char*> keys) {
+    if (!dict) return {};
+    for (const char* k : keys) {
+        if (auto* v = dict->get(k)) {
+            if (v->is_string() && !v->as_string().empty()) return v->as_string();
+        }
+    }
+    return {};
+}
+
+} // namespace
+
 std::optional<PairRecord> PairRecord::from_plist_bytes(const Bytes& raw, std::string* err) {
-    auto pv = Plist::parse(raw, err);
-    if (!pv || !pv->is_dict()) return std::nullopt;
+    if (raw.empty()) {
+        if (err) *err = "Pairing file is empty";
+        return std::nullopt;
+    }
+
     PairRecord rec;
     rec.raw_plist = raw;
-    if (auto* v = pv->get("HostID")) rec.host_id = v->as_string();
-    if (auto* v = pv->get("SystemBUID")) rec.system_buid = v->as_string();
-    if (auto* v = pv->get("WiFiMACAddress")) rec.wifi_mac = v->as_string();
-    if (auto* v = pv->get("DeviceCertificate")) rec.device_cert_pem = v->as_bytes();
-    if (auto* v = pv->get("HostCertificate")) rec.host_cert_pem = v->as_bytes();
-    if (auto* v = pv->get("HostPrivateKey")) rec.host_key_pem = v->as_bytes();
-    if (auto* v = pv->get("RootCertificate")) rec.root_cert_pem = v->as_bytes();
-    if (auto* v = pv->get("RootPrivateKey")) rec.root_key_pem = v->as_bytes();
-    if (auto* v = pv->get("EscrowBag")) rec.escrow_bag = v->as_bytes();
+
+    // Try XML or Binary plist first (handles Apple .mobiledevicepairing, usbmuxd PairRecord, StosVPN, SideStore)
+    std::string plist_err;
+    if (auto pv = Plist::parse(raw, &plist_err); pv && pv->is_dict()) {
+        const PlistValue* dict = &(*pv);
+        if (auto* nested = dict->get("PairRecord"); nested && nested->is_dict()) {
+            dict = nested;
+        }
+        rec.host_id         = extract_plist_string_field(dict, {"HostID", "host_id", "hostId"});
+        rec.system_buid     = extract_plist_string_field(dict, {"SystemBUID", "system_buid", "systemBuid"});
+        rec.wifi_mac        = extract_plist_string_field(dict, {"WiFiMACAddress", "wifi_mac_address", "WiFiMacAddress"});
+        rec.device_cert_pem = extract_plist_bytes_field(dict, {"DeviceCertificate", "device_certificate"});
+        rec.host_cert_pem   = extract_plist_bytes_field(dict, {"HostCertificate", "host_certificate"});
+        rec.host_key_pem    = extract_plist_bytes_field(dict, {"HostPrivateKey", "host_private_key"});
+        rec.root_cert_pem   = extract_plist_bytes_field(dict, {"RootCertificate", "root_certificate"});
+        rec.root_key_pem    = extract_plist_bytes_field(dict, {"RootPrivateKey", "root_private_key"});
+        rec.escrow_bag      = extract_plist_bytes_field(dict, {"EscrowBag", "escrow_bag"});
+    }
+
+    // Fallback: JSON pairing file format (JitterbugPair, pymobiledevice3, idevice_pair, StikDebug!)
     if (!rec.is_valid()) {
-        if (err) *err = "Pairing record missing HostID, HostCertificate, or HostPrivateKey";
+        try {
+            std::string raw_str(reinterpret_cast<const char*>(raw.data()), raw.size());
+            auto j = nlohmann::json::parse(raw_str);
+            const nlohmann::json* obj = &j;
+            if (j.is_object() && j.contains("PairRecord") && j["PairRecord"].is_object()) {
+                obj = &j["PairRecord"];
+            }
+            if (obj->is_object()) {
+                auto get_jstr = [&](std::initializer_list<const char*> keys) -> std::string {
+                    for (const char* k : keys) {
+                        if (obj->contains(k) && (*obj)[k].is_string()) {
+                            return (*obj)[k].get<std::string>();
+                        }
+                    }
+                    return {};
+                };
+                auto get_jbytes = [&](std::initializer_list<const char*> keys) -> Bytes {
+                    for (const char* k : keys) {
+                        if (!obj->contains(k)) continue;
+                        if ((*obj)[k].is_string()) {
+                            return extract_pem_or_bytes_from_string((*obj)[k].get<std::string>());
+                        }
+                        if ((*obj)[k].is_array()) {
+                            Bytes out;
+                            for (const auto& b : (*obj)[k]) {
+                                if (b.is_number_integer()) out.push_back(static_cast<uint8_t>(b.get<int>() & 0xFF));
+                            }
+                            if (!out.empty()) return out;
+                        }
+                    }
+                    return {};
+                };
+                if (rec.host_id.empty())         rec.host_id         = get_jstr({"HostID", "host_id", "hostId"});
+                if (rec.system_buid.empty())     rec.system_buid     = get_jstr({"SystemBUID", "system_buid", "systemBuid"});
+                if (rec.wifi_mac.empty())        rec.wifi_mac        = get_jstr({"WiFiMACAddress", "wifi_mac_address", "WiFiMacAddress"});
+                if (rec.device_cert_pem.empty()) rec.device_cert_pem = get_jbytes({"DeviceCertificate", "device_certificate"});
+                if (rec.host_cert_pem.empty())   rec.host_cert_pem   = get_jbytes({"HostCertificate", "host_certificate"});
+                if (rec.host_key_pem.empty())    rec.host_key_pem    = get_jbytes({"HostPrivateKey", "host_private_key"});
+                if (rec.root_cert_pem.empty())   rec.root_cert_pem   = get_jbytes({"RootCertificate", "root_certificate"});
+                if (rec.root_key_pem.empty())    rec.root_key_pem    = get_jbytes({"RootPrivateKey", "root_private_key"});
+                if (rec.escrow_bag.empty())      rec.escrow_bag      = get_jbytes({"EscrowBag", "escrow_bag"});
+            }
+        } catch (...) {}
+    }
+
+    if (!rec.is_valid()) {
+        if (err) {
+            std::string missing;
+            if (rec.host_id.empty()) missing += "HostID";
+            if (rec.host_cert_pem.empty()) missing += (missing.empty() ? "" : ", ") + std::string("HostCertificate");
+            if (rec.host_key_pem.empty()) missing += (missing.empty() ? "" : ", ") + std::string("HostPrivateKey");
+            *err = "Pairing record missing " + missing +
+                   " (tip: usa la modalita 'KSign (Zero-Pair)' per installare senza pairing file!)";
+        }
         return std::nullopt;
     }
     return rec;
 }
 
 std::optional<PairRecord> PairRecord::load_file(const std::string& path, std::string* err) {
+    if (path.empty()) {
+        if (err) *err = "Nessun file .mobiledevicepairing configurato (usa la modalita 'KSign (Zero-Pair)' per installare senza pairing file!)";
+        return std::nullopt;
+    }
     std::ifstream ifs(path, std::ios::binary);
     if (!ifs) {
         if (err) *err = "Cannot open pairing file: " + path;

@@ -1,6 +1,7 @@
 #import "SidelioControllers.h"
 #import "SidelioBridge.h"
 #import "SidelioTheme.h"
+#import <SafariServices/SafariServices.h>
 #include "sidelio/repo_store.hpp"
 
 @implementation SideloadStudioVC {
@@ -10,6 +11,7 @@
     UILabel *_appTitleLbl;
     UILabel *_appMetaLbl;
     UIButton *_inspectBtn;
+    UIButton *_safariInstallBtn;
     UIButton *_shareSignedBtn;
 
     UITextField *_nameField;
@@ -18,6 +20,7 @@
     UISegmentedControl *_certModeSeg;
     UILabel *_certInfoLbl;
     UISegmentedControl *_engineSeg;
+    UILabel *_engineHintLbl;
     UISegmentedControl *_compSeg;
 
     UISwitch *_cloneSw;
@@ -40,6 +43,8 @@
     NSInteger _pickerTarget; // 0 = IPA, 1 = Tweak, 2 = Custom Icon
     NSString *_customIconPath;
     BOOL _busy;
+    SFSafariViewController *__weak _activeSafariVC;
+    uint64_t _keepAliveGeneration;
 }
 
 - (void)viewDidLoad {
@@ -80,6 +85,10 @@
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    NSInteger bridgeMode = [SidelioBridge shared].onDeviceEngineMode;
+    if (_engineSeg.selectedSegmentIndex != 3 && bridgeMode >= 0 && bridgeMode <= 2) {
+        _engineSeg.selectedSegmentIndex = bridgeMode;
+    }
     [self refreshCertSummary];
     NSString *ipaPath = [SidelioBridge shared].activeIpaPath;
     if (ipaPath.length > 0 && (!_hasIpa || ![ipaPath isEqualToString:[NSString stringWithUTF8String:_loadedIpa.file_path.c_str()]])) {
@@ -195,13 +204,19 @@
     engLbl.textColor = [SidelioTheme textMuted];
     [inner addArrangedSubview:engLbl];
 
-    _engineSeg = [[UISegmentedControl alloc] initWithItems:@[@"Loopback", @"HTTPS", @"Relay", @"Solo IPA"]];
+    _engineSeg = [[UISegmentedControl alloc] initWithItems:@[@"KSign", @"Loopback", @"Relay", @"Solo IPA"]];
     _engineSeg.selectedSegmentIndex = [SidelioBridge shared].onDeviceEngineMode;
     _engineSeg.selectedSegmentTintColor = [SidelioTheme cardElevated];
     [_engineSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: [SidelioTheme textSecondary]} forState:UIControlStateNormal];
     [_engineSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: [SidelioTheme textPrimary]} forState:UIControlStateSelected];
     [_engineSeg addTarget:self action:@selector(onEngineChanged) forControlEvents:UIControlEventValueChanged];
     [inner addArrangedSubview:_engineSeg];
+
+    _engineHintLbl = [[UILabel alloc] init];
+    _engineHintLbl.font = [UIFont systemFontOfSize:12];
+    _engineHintLbl.textColor = [SidelioTheme textSecondary];
+    _engineHintLbl.numberOfLines = 2;
+    [inner addArrangedSubview:_engineHintLbl];
 
     [_stack addArrangedSubview:card];
 }
@@ -302,6 +317,11 @@
     [_installBtn addTarget:self action:@selector(onStartSideload) forControlEvents:UIControlEventTouchUpInside];
     [inner addArrangedSubview:_installBtn];
 
+    _safariInstallBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"Installa / Riapri via Safari (KSign)"];
+    _safariInstallBtn.hidden = YES;
+    [_safariInstallBtn addTarget:self action:@selector(onOpenSafariInstall) forControlEvents:UIControlEventTouchUpInside];
+    [inner addArrangedSubview:_safariInstallBtn];
+
     _shareSignedBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"Condividi / Salva IPA Firmata"];
     _shareSignedBtn.hidden = YES;
     [_shareSignedBtn addTarget:self action:@selector(onShareSignedIpa) forControlEvents:UIControlEventTouchUpInside];
@@ -366,6 +386,34 @@
             _certInfoLbl.textColor = [SidelioTheme amber];
         }
     }
+
+    NSInteger eng = _engineSeg.selectedSegmentIndex;
+    if (eng == 0) {
+        if (_certModeSeg.selectedSegmentIndex == 1) {
+            _engineHintLbl.text = @"KSign Zero-Pair: nessun pairing file e nessuna VPN — installazione diretta sul dispositivo!";
+            _engineHintLbl.textColor = [SidelioTheme emerald];
+        } else {
+            _engineHintLbl.text = @"KSign Zero-Pair usa itms-services (ottimale con cert Paid/KravaSign). Per Apple ID 7g usa 'Loopback' o Desktop.";
+            _engineHintLbl.textColor = [SidelioTheme amber];
+        }
+    } else if (eng == 1) {
+        if (vault.pairing_file_path.empty()) {
+            _engineHintLbl.text = @"Loopback VPN richiede StosVPN + file .mobiledevicepairing (configura nella scheda On-Device).";
+            _engineHintLbl.textColor = [SidelioTheme amber];
+        } else {
+            _engineHintLbl.text = [NSString stringWithFormat:@"Loopback VPN pronto: %@",
+                                   [NSString stringWithUTF8String:vault.pairing_file_path.c_str()].lastPathComponent];
+            _engineHintLbl.textColor = [SidelioTheme emerald];
+        }
+    } else if (eng == 2) {
+        _engineHintLbl.text = vault.relay_server_url.empty()
+            ? @"Configura l'URL del Sidelio Relay Server nella scheda On-Device."
+            : [NSString stringWithFormat:@"Relay Server: %s", vault.relay_server_url.c_str()];
+        _engineHintLbl.textColor = vault.relay_server_url.empty() ? [SidelioTheme amber] : [SidelioTheme textSecondary];
+    } else {
+        _engineHintLbl.text = @"Esporta l'IPA firmata in File senza avviare l'installazione immediata.";
+        _engineHintLbl.textColor = [SidelioTheme textSecondary];
+    }
 }
 
 - (void)onEngineChanged {
@@ -373,6 +421,7 @@
     if (_engineSeg.selectedSegmentIndex < 3) {
         [SidelioBridge shared].onDeviceEngineMode = _engineSeg.selectedSegmentIndex;
     }
+    [self refreshCertSummary];
 }
 
 - (void)presentAlertTitle:(NSString *)title message:(NSString *)msg {
@@ -548,6 +597,34 @@
     [self presentAlertTitle:@"Ispezione IPA" message:info];
 }
 
+- (void)presentSafariHandoff:(NSString *)urlStr {
+    if (urlStr.length == 0) return;
+    NSURL *u = [NSURL URLWithString:urlStr];
+    if (!u) return;
+    SFSafariViewController *existing = _activeSafariVC;
+    if (existing && existing.presentingViewController) {
+        [existing dismissViewControllerAnimated:NO completion:nil];
+    }
+    SFSafariViewController *sf = [[SFSafariViewController alloc] initWithURL:u];
+    sf.preferredBarTintColor = [SidelioTheme bgBar];
+    sf.preferredControlTintColor = [SidelioTheme accentWhite];
+    sf.modalPresentationStyle = UIModalPresentationPageSheet;
+    _activeSafariVC = sf;
+    [self presentViewController:sf animated:YES completion:nil];
+}
+
+- (void)onOpenSafariInstall {
+    [SidelioTheme hapticLight];
+    NSString *pageUrl = [SidelioBridge shared].lastOtaInstallPageUrl;
+    if (pageUrl.length > 0) {
+        [[SidelioBridge shared] startInstallBackgroundKeepAlive];
+        [self presentSafariHandoff:pageUrl];
+    } else if ([SidelioBridge shared].lastOtaItmsUrl.length > 0) {
+        NSURL *itms = [NSURL URLWithString:[SidelioBridge shared].lastOtaItmsUrl];
+        if (itms) [[UIApplication sharedApplication] openURL:itms options:@{} completionHandler:nil];
+    }
+}
+
 - (void)onShareSignedIpa {
     NSString *path = [SidelioBridge shared].lastSignedIpaPath;
     if (path.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:path]) return;
@@ -685,11 +762,40 @@
 
     NSInteger eng = _engineSeg.selectedSegmentIndex;
     if (eng == 0) {
+        // KSign / Feather Zero-Pairing Semi-Local Engine (NO pairing file, NO VPN!)
+        req.method = sidelio::InstallMethod::LocalHttpsOta;
+        req.ksign_plist_server = vault.ksign_plist_server;
+        __weak SideloadStudioVC *weakSelf = self;
+        engine.local_relay().set_delivery_callback([weakSelf](const std::string &, const std::string &event) {
+            std::string ev = event;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                SideloadStudioVC *strongSelf = weakSelf;
+                if (!strongSelf) return;
+                if (ev == "downloading") {
+                    strongSelf->_stageLbl.text = @"iOS sta scaricando l'app dal server locale...";
+                    [strongSelf appendLog:@"[*] iOS ha avviato il download dell'IPA locale!"];
+                    SFSafariViewController *sf = strongSelf->_activeSafariVC;
+                    if (sf && sf.presentingViewController) {
+                        [sf dismissViewControllerAnimated:YES completion:nil];
+                    }
+                } else if (ev == "delivered") {
+                    [SidelioTheme hapticSuccess];
+                    strongSelf->_stageLbl.text = @"App consegnata a iOS! Controlla la Home.";
+                    [strongSelf appendLog:@"[+] App consegnata a iOS! Controlla la schermata Home."];
+                    uint64_t gen = ++strongSelf->_keepAliveGeneration;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        SideloadStudioVC *s2 = weakSelf;
+                        if (s2 && s2->_keepAliveGeneration == gen) {
+                            [[SidelioBridge shared] stopInstallBackgroundKeepAlive];
+                        }
+                    });
+                }
+            });
+        });
+    } else if (eng == 1) {
         req.method = sidelio::InstallMethod::LoopbackLockdown;
         req.loopback_host = vault.loopback_host;
         req.pairing_file_path = vault.pairing_file_path;
-    } else if (eng == 1) {
-        req.method = sidelio::InstallMethod::LocalHttpsOta;
     } else if (eng == 2) {
         req.method = sidelio::InstallMethod::RelayServerOta;
         req.relay_server_url = vault.relay_server_url;
@@ -755,9 +861,35 @@
                     self->_shareSignedBtn.hidden = NO;
                 }
                 if (!res.ota_itms_url.empty()) {
-                    NSURL *itms = [NSURL URLWithString:[NSString stringWithUTF8String:res.ota_itms_url.c_str()]];
+                    NSString *itmsStr = [NSString stringWithUTF8String:res.ota_itms_url.c_str()];
+                    NSString *pageStr = res.ota_install_page_url.empty()
+                        ? nil
+                        : [NSString stringWithUTF8String:res.ota_install_page_url.c_str()];
+                    [SidelioBridge shared].lastOtaItmsUrl = itmsStr;
+                    [SidelioBridge shared].lastOtaInstallPageUrl = pageStr;
+                    self->_safariInstallBtn.hidden = (pageStr.length == 0);
+
+                    uint64_t startGen = ++self->_keepAliveGeneration;
+                    [[SidelioBridge shared] startInstallBackgroundKeepAlive];
+                    __weak SideloadStudioVC *weakSelf = self;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(300 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        SideloadStudioVC *s2 = weakSelf;
+                        if (s2 && s2->_keepAliveGeneration == startGen) {
+                            [[SidelioBridge shared] stopInstallBackgroundKeepAlive];
+                        }
+                    });
+
+                    NSURL *itms = [NSURL URLWithString:itmsStr];
                     if (itms) {
-                        [[UIApplication sharedApplication] openURL:itms options:@{} completionHandler:nil];
+                        [[UIApplication sharedApplication] openURL:itms options:@{} completionHandler:^(BOOL opened) {
+                            if (!opened && pageStr.length > 0) {
+                                dispatch_async(dispatch_get_main_queue(), ^{
+                                    [self presentSafariHandoff:pageStr];
+                                });
+                            }
+                        }];
+                    } else if (pageStr.length > 0) {
+                        [self presentSafariHandoff:pageStr];
                     }
                 }
                 [self appendLog:[NSString stringWithFormat:@"[+] Completato in %.1fs!", res.elapsed_seconds]];

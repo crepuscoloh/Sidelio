@@ -5,7 +5,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="${1:-$ROOT_DIR/build_ios}"
-OUT_IPA="${2:-$ROOT_DIR/Sidelio-v1.1.2-iOS-OnDevice.ipa}"
+OUT_IPA="${2:-$ROOT_DIR/Sidelio-v1.1.3-iOS-OnDevice.ipa}"
 OPENSSL_VER="3.3.2"
 
 mkdir -p "$BUILD_DIR"
@@ -103,6 +103,7 @@ mkdir -p "$APP_BUNDLE"
     "$OPENSSL_PREFIX/lib/libcrypto.a" \
     -framework UIKit -framework Foundation -framework QuartzCore \
     -framework CoreGraphics -framework UniformTypeIdentifiers -framework Security \
+    -framework SafariServices -framework AVFoundation \
     -o "$APP_BUNDLE/Sidelio"
 
 echo "=== [4/4] Packaging Sidelio.app & generating .IPA ==="

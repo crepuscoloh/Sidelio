@@ -7,11 +7,13 @@
 @implementation OnDeviceEngineVC {
     UIScrollView *_scroll;
     UIStackView *_stack;
+    UITextField *_ksignServerField;
+    UISwitch *_ksignLanSwitch;
+    UILabel *_ksignStatusLbl;
     UITextField *_loopbackHostField;
     UILabel *_pairingStatusLbl;
     UITextField *_relayUrlField;
     UILabel *_relayStatusLbl;
-    UILabel *_ghostStatusLbl;
 }
 
 - (void)viewDidLoad {
@@ -45,7 +47,7 @@
 
     auto &vault = [SidelioBridge shared].engine.vault();
 
-    // Card 1: Loopback Lockdown VPN Engine
+    // Card 1: KSign / Feather Zero-Pairing Engine (DEFAULT & RECOMMENDED!)
     {
         UIView *card = [SidelioTheme makeCard];
         UIStackView *v = [[UIStackView alloc] init];
@@ -57,9 +59,61 @@
             [v.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
             [v.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
         ]];
-        [v addArrangedSubview:[SidelioTheme makeSectionHeader:@"1. Loopback Lockdown VPN (Gratis & Paid)"]];
+        [v addArrangedSubview:[SidelioTheme makeSectionHeader:@"1. KSign Zero-Pair (Consigliato — No Pairing File!)"]];
         UILabel *d = [[UILabel alloc] init];
-        d.text = @"Comunica con il lockdownd interno dell'iPhone (10.7.0.1:62078) via tunnel loopback (StosVPN / WireGuard) usando il file .mobiledevicepairing.";
+        d.text = @"Tecnologia KSign / Feather: server HTTP locale C++20 su 127.0.0.1 + manifest HTTPS (itms-services) + keep-alive silenzioso. Nessun pairing file, nessuna VPN, nessun profilo CA: IPA e .p12 restano 100% sul tuo iPhone!";
+        d.font = [UIFont systemFontOfSize:12.5]; d.textColor = [SidelioTheme textSecondary]; d.numberOfLines = 0;
+
+        _ksignServerField = [SidelioTheme makeTextFieldWithPlaceholder:@"https://api.palera.in/genPlist" secure:NO];
+        _ksignServerField.keyboardType = UIKeyboardTypeURL;
+        _ksignServerField.text = [NSString stringWithUTF8String:vault.ksign_plist_server.c_str()];
+
+        UIStackView *lanRow = [[UIStackView alloc] init];
+        lanRow.axis = UILayoutConstraintAxisHorizontal;
+        lanRow.alignment = UIStackViewAlignmentCenter;
+        UILabel *lanLbl = [[UILabel alloc] init];
+        lanLbl.text = @"Usa IP Wi-Fi locale (en0) invece di 127.0.0.1";
+        lanLbl.font = [UIFont systemFontOfSize:13];
+        lanLbl.textColor = [SidelioTheme textPrimary];
+        lanLbl.numberOfLines = 2;
+        _ksignLanSwitch = [[UISwitch alloc] init];
+        _ksignLanSwitch.on = vault.ksign_use_lan_ip;
+        _ksignLanSwitch.onTintColor = [SidelioTheme accentSilver];
+        _ksignLanSwitch.thumbTintColor = [SidelioTheme accentWhite];
+        [lanRow addArrangedSubview:lanLbl];
+        [lanRow addArrangedSubview:_ksignLanSwitch];
+
+        _ksignStatusLbl = [[UILabel alloc] init];
+        _ksignStatusLbl.font = [UIFont systemFontOfSize:12.5];
+        _ksignStatusLbl.numberOfLines = 2;
+        [self refreshKSignStatus];
+
+        UIButton *startKSignBtn = [SidelioTheme makePrimaryButtonWithTitle:@"Salva & Avvia Server Locale KSign"];
+        [startKSignBtn addTarget:self action:@selector(onSaveAndStartKSign) forControlEvents:UIControlEventTouchUpInside];
+
+        [v addArrangedSubview:d];
+        [v addArrangedSubview:_ksignServerField];
+        [v addArrangedSubview:lanRow];
+        [v addArrangedSubview:_ksignStatusLbl];
+        [v addArrangedSubview:startKSignBtn];
+        [_stack addArrangedSubview:card];
+    }
+
+    // Card 2: Loopback Lockdown VPN Engine (Optional — for Free 7-day Apple IDs with StosVPN)
+    {
+        UIView *card = [SidelioTheme makeCard];
+        UIStackView *v = [[UIStackView alloc] init];
+        v.axis = UILayoutConstraintAxisVertical; v.spacing = 10; v.translatesAutoresizingMaskIntoConstraints = NO;
+        [card addSubview:v];
+        [NSLayoutConstraint activateConstraints:@[
+            [v.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
+            [v.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
+            [v.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+            [v.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+        ]];
+        [v addArrangedSubview:[SidelioTheme makeSectionHeader:@"2. Loopback VPN (Opzionale — Apple ID 7g)"]];
+        UILabel *d = [[UILabel alloc] init];
+        d.text = @"Non serve con certificati Paid/KravaSign (usa KSign sopra!). Necessario solo per Apple ID gratuiti 7g via StosVPN + file .mobiledevicepairing (supporta plist XML, bplist e JSON Jitterbug/SideStore).";
         d.font = [UIFont systemFontOfSize:12.5]; d.textColor = [SidelioTheme textSecondary]; d.numberOfLines = 0;
 
         _loopbackHostField = [SidelioTheme makeTextFieldWithPlaceholder:@"10.7.0.1" secure:NO];
@@ -68,12 +122,12 @@
         _pairingStatusLbl = [[UILabel alloc] init];
         _pairingStatusLbl.font = [UIFont systemFontOfSize:12.5];
         _pairingStatusLbl.text = vault.pairing_file_path.empty()
-            ? @"Nessun file .mobiledevicepairing importato"
+            ? @"Nessun file .mobiledevicepairing (non richiesto da KSign)"
             : [NSString stringWithFormat:@"Pairing: %@", [NSString stringWithUTF8String:vault.pairing_file_path.c_str()].lastPathComponent];
-        _pairingStatusLbl.textColor = vault.pairing_file_path.empty() ? [SidelioTheme amber] : [SidelioTheme emerald];
-        _pairingStatusLbl.numberOfLines = 2;
+        _pairingStatusLbl.textColor = vault.pairing_file_path.empty() ? [SidelioTheme textSecondary] : [SidelioTheme emerald];
+        _pairingStatusLbl.numberOfLines = 3;
 
-        UIButton *importBtn = [SidelioTheme makePrimaryButtonWithTitle:@"Importa .mobiledevicepairing"];
+        UIButton *importBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"Importa .mobiledevicepairing"];
         [importBtn addTarget:self action:@selector(onImportPairing) forControlEvents:UIControlEventTouchUpInside];
 
         UIButton *testLoopBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"Test Connessione Tunnel Loopback"];
@@ -82,37 +136,6 @@
         [v addArrangedSubview:d];
         [v addArrangedSubview:_loopbackHostField]; [v addArrangedSubview:_pairingStatusLbl];
         [v addArrangedSubview:importBtn]; [v addArrangedSubview:testLoopBtn];
-        [_stack addArrangedSubview:card];
-    }
-
-    // Card 2: Local HTTPS Ghost-Server
-    {
-        UIView *card = [SidelioTheme makeCard];
-        UIStackView *v = [[UIStackView alloc] init];
-        v.axis = UILayoutConstraintAxisVertical; v.spacing = 10; v.translatesAutoresizingMaskIntoConstraints = NO;
-        [card addSubview:v];
-        [NSLayoutConstraint activateConstraints:@[
-            [v.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
-            [v.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
-            [v.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
-            [v.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
-        ]];
-        [v addArrangedSubview:[SidelioTheme makeSectionHeader:@"2. Local HTTPS Ghost-Server (itms-services)"]];
-        UILabel *d = [[UILabel alloc] init];
-        d.text = @"Server HTTPS C++20 locale su 127.0.0.1:8443. Firma on-device con certificato Paid (KravaSign) senza mai esporre la chiave .p12.";
-        d.font = [UIFont systemFontOfSize:12.5]; d.textColor = [SidelioTheme textSecondary]; d.numberOfLines = 0;
-
-        _ghostStatusLbl = [[UILabel alloc] init];
-        _ghostStatusLbl.font = [UIFont systemFontOfSize:12];
-        _ghostStatusLbl.text = [SidelioBridge shared].engine.local_relay().is_running()
-            ? @"Stato: ATTIVO su https://127.0.0.1:8443"
-            : @"Stato: Pronto (si avvia automaticamente alla firma)";
-        _ghostStatusLbl.textColor = [SidelioTheme textSecondary];
-
-        UIButton *caBtn = [SidelioTheme makeSecondaryButtonWithTitle:@"Avvia Server & Scarica Profilo CA Locale"];
-        [caBtn addTarget:self action:@selector(onStartGhostServer) forControlEvents:UIControlEventTouchUpInside];
-
-        [v addArrangedSubview:d]; [v addArrangedSubview:_ghostStatusLbl]; [v addArrangedSubview:caBtn];
         [_stack addArrangedSubview:card];
     }
 
@@ -150,6 +173,50 @@
     }
 }
 
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self refreshKSignStatus];
+}
+
+- (void)refreshKSignStatus {
+    auto &relay = [SidelioBridge shared].engine.local_relay();
+    if (relay.is_running() && !relay.config().use_https) {
+        _ksignStatusLbl.text = [NSString stringWithFormat:@"Stato: ATTIVO su %s (Zero-Pair pronto!)", relay.base_url().c_str()];
+        _ksignStatusLbl.textColor = [SidelioTheme emerald];
+    } else {
+        _ksignStatusLbl.text = @"Stato: Pronto (si avvia automaticamente alla firma — nessun pairing richiesto)";
+        _ksignStatusLbl.textColor = [SidelioTheme textSecondary];
+    }
+}
+
+- (void)onSaveAndStartKSign {
+    [self.view endEditing:YES];
+    auto &eng = [SidelioBridge shared].engine;
+    auto &vault = eng.vault();
+    NSString *srvTxt = [_ksignServerField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    vault.ksign_plist_server = (srvTxt.length > 0) ? [srvTxt UTF8String] : "https://api.palera.in/genPlist";
+    vault.ksign_use_lan_ip = _ksignLanSwitch.on;
+    vault.save();
+    [SidelioBridge shared].onDeviceEngineMode = 0;
+
+    sidelio::RelayServerConfig cfg;
+    cfg.bind_address = vault.ksign_use_lan_ip ? "0.0.0.0" : "127.0.0.1";
+    cfg.public_host = vault.ksign_use_lan_ip ? sidelio::OtaRelayServer::detect_local_lan_ip() : "127.0.0.1";
+    cfg.port = 8088;
+    cfg.use_https = false;
+    cfg.storage_dir = vault.data_dir() + "/local_ota";
+
+    std::string err;
+    if (eng.local_relay().start(cfg, nullptr, &err)) {
+        [SidelioTheme hapticSuccess];
+        [self refreshKSignStatus];
+    } else {
+        [SidelioTheme hapticError];
+        _ksignStatusLbl.text = [NSString stringWithFormat:@"Errore avvio server locale: %s", err.c_str()];
+        _ksignStatusLbl.textColor = [SidelioTheme rose];
+    }
+}
+
 - (void)onImportPairing {
     [SidelioTheme hapticLight];
     UIDocumentPickerViewController *picker = [SidelioBridge makeFilePickerWithDelegate:self];
@@ -171,12 +238,21 @@
         _pairingStatusLbl.textColor = [SidelioTheme rose];
         return;
     }
+    std::string parseErr;
+    auto parsed = sidelio::PairRecord::load_file([localPath UTF8String], &parseErr);
+    if (!parsed) {
+        [SidelioTheme hapticError];
+        _pairingStatusLbl.text = [NSString stringWithFormat:@"File pairing non valido: %s", parseErr.c_str()];
+        _pairingStatusLbl.textColor = [SidelioTheme rose];
+        return;
+    }
     auto &vault = [SidelioBridge shared].engine.vault();
     vault.pairing_file_path = [localPath UTF8String];
     if (_loopbackHostField.text.length > 0) vault.loopback_host = [_loopbackHostField.text UTF8String];
     vault.save();
     [SidelioTheme hapticSuccess];
-    _pairingStatusLbl.text = [NSString stringWithFormat:@"Pairing importato: %@", localPath.lastPathComponent];
+    _pairingStatusLbl.text = [NSString stringWithFormat:@"Pairing valido: %@ (HostID: %s)",
+                              localPath.lastPathComponent, parsed->host_id.c_str()];
     _pairingStatusLbl.textColor = [SidelioTheme emerald];
 }
 
@@ -215,21 +291,6 @@
             }
         });
     });
-}
-
-- (void)onStartGhostServer {
-    auto &eng = [SidelioBridge shared].engine;
-    if (!eng.local_relay().is_running()) {
-        sidelio::RelayServerConfig cfg;
-        cfg.bind_address = "127.0.0.1";
-        cfg.port = 8443;
-        cfg.use_https = true;
-        eng.local_relay().start(cfg);
-    }
-    _ghostStatusLbl.text = @"Stato: ATTIVO su https://127.0.0.1:8443";
-    _ghostStatusLbl.textColor = [SidelioTheme emerald];
-    NSURL *caUrl = [NSURL URLWithString:@"https://127.0.0.1:8443/ca.crt"];
-    if (caUrl) [[UIApplication sharedApplication] openURL:caUrl options:@{} completionHandler:nil];
 }
 
 - (void)onSaveAndPingRelay {

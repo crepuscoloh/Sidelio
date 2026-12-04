@@ -22,9 +22,16 @@
 // Active paid certificate helper
 - (const sidelio::SigningCertificate *)activeCertificate;
 
-@property (nonatomic, assign) NSInteger onDeviceEngineMode; // 0 = Loopback VPN, 1 = Local HTTPS, 2 = Relay Server
+// KSign / Feather background keep-alive so iOS keeps the local HTTP server running
+// while appstored / itunesstored streams the signed IPA to the Home Screen
+- (void)startInstallBackgroundKeepAlive;
+- (void)stopInstallBackgroundKeepAlive;
+
+@property (nonatomic, assign) NSInteger onDeviceEngineMode; // 0 = KSign Zero-Pair (Default), 1 = Loopback VPN, 2 = Relay Server
 @property (nonatomic, copy) NSString *activeIpaPath;
 @property (nonatomic, copy) NSString *lastSignedIpaPath;
+@property (nonatomic, copy) NSString *lastOtaItmsUrl;
+@property (nonatomic, copy) NSString *lastOtaInstallPageUrl;
 @property (nonatomic, copy) NSString *pendingAppleId;
 @property (nonatomic, copy) NSString *pendingApplePassword;
 

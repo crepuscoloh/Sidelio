@@ -16,6 +16,12 @@
 #include <iomanip>
 #include <sstream>
 
+#if !defined(_WIN32)
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace sidelio {
@@ -47,10 +53,57 @@ bool split_url(const std::string& url, std::string& host_base, std::string& path
     return true;
 }
 
+std::string html_escape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            case '\'': out += "&#39;"; break;
+            default: out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 OtaRelayServer::OtaRelayServer() : impl_(std::make_unique<Impl>()) {}
 OtaRelayServer::~OtaRelayServer() { stop(); }
+
+void OtaRelayServer::set_delivery_callback(DeliveryCallback cb) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    delivery_cb_ = std::move(cb);
+}
+
+std::string OtaRelayServer::detect_local_lan_ip() {
+#if !defined(_WIN32)
+    struct ifaddrs* ifaddr = nullptr;
+    if (getifaddrs(&ifaddr) == 0 && ifaddr) {
+        std::string en0_ip, pdp_ip, fallback_ip;
+        for (struct ifaddrs* ptr = ifaddr; ptr != nullptr; ptr = ptr->ifa_next) {
+            if (!ptr->ifa_addr || ptr->ifa_addr->sa_family != AF_INET) continue;
+            auto* sin = reinterpret_cast<struct sockaddr_in*>(ptr->ifa_addr);
+            char buf[INET_ADDRSTRLEN]{};
+            if (!inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf))) continue;
+            std::string ip(buf);
+            if (ip.rfind("127.", 0) == 0 || ip.rfind("169.254.", 0) == 0) continue;
+            std::string ifname = ptr->ifa_name ? ptr->ifa_name : "";
+            if (ifname == "en0" && en0_ip.empty()) en0_ip = ip;
+            else if (ifname == "pdp_ip0" && pdp_ip.empty()) pdp_ip = ip;
+            else if (fallback_ip.empty()) fallback_ip = ip;
+        }
+        freeifaddrs(ifaddr);
+        if (!en0_ip.empty()) return en0_ip;
+        if (!pdp_ip.empty()) return pdp_ip;
+        if (!fallback_ip.empty()) return fallback_ip;
+    }
+#endif
+    return "127.0.0.1";
+}
 
 std::string OtaRelayServer::url_encode(const std::string& value) {
     std::ostringstream escaped;
@@ -64,6 +117,20 @@ std::string OtaRelayServer::url_encode(const std::string& value) {
         }
     }
     return escaped.str();
+}
+
+std::string OtaRelayServer::build_ksign_manifest_url(const std::string& plist_server_url,
+                                                     const std::string& ipa_http_url,
+                                                     const std::string& bundle_id,
+                                                     const std::string& version,
+                                                     const std::string& display_name) {
+    std::string base = plist_server_url.empty() ? "https://api.palera.in/genPlist" : plist_server_url;
+    char sep = (base.find('?') == std::string::npos) ? '?' : '&';
+    return base + sep +
+           "bundleid=" + url_encode(bundle_id.empty() ? "com.sidelio.app" : bundle_id) +
+           "&name=" + url_encode(display_name.empty() ? "Sidelio App" : display_name) +
+           "&version=" + url_encode(version.empty() ? "1.0" : version) +
+           "&fetchurl=" + url_encode(ipa_http_url);
 }
 
 std::string OtaRelayServer::build_manifest_plist(const std::string& ipa_https_url,
@@ -111,9 +178,11 @@ std::string OtaRelayServer::base_url() const {
         return b;
     }
     std::string scheme = config_.use_https ? "https" : "http";
-    std::string host = (config_.bind_address == "0.0.0.0" || config_.bind_address.empty())
-                           ? "127.0.0.1"
-                           : config_.bind_address;
+    std::string host = !config_.public_host.empty()
+                           ? config_.public_host
+                           : ((config_.bind_address == "0.0.0.0" || config_.bind_address.empty())
+                                  ? "127.0.0.1"
+                                  : config_.bind_address);
     return scheme + "://" + host + ":" + std::to_string(config_.port);
 }
 
@@ -162,6 +231,8 @@ bool OtaRelayServer::start(const RelayServerConfig& cfg, const LogCallback& log,
 
     httplib::Server* srv = impl_->active();
     srv->set_payload_max_length(2ULL * 1024 * 1024 * 1024); // Up to 2 GB IPA files
+    srv->set_read_timeout(30, 0);
+    srv->set_write_timeout(120, 0);
 
     // Health endpoint
     srv->Get("/api/v1/health", [this](const httplib::Request&, httplib::Response& res) {
@@ -175,7 +246,7 @@ bool OtaRelayServer::start(const RelayServerConfig& cfg, const LogCallback& log,
         res.set_content(j.dump(), "application/json");
     });
 
-    // Download CA cert profile so iOS users can trust local loopback / LAN HTTPS server in 1 tap!
+    // Download CA cert profile (optional legacy self-signed HTTPS mode)
     srv->Get("/ca.crt", [this](const httplib::Request&, httplib::Response& res) {
         res.set_header("Content-Disposition", "attachment; filename=\"Sidelio-Local-CA.crt\"");
         res.set_content(active_cert_pem_, "application/x-x509-ca-cert");
@@ -185,6 +256,7 @@ bool OtaRelayServer::start(const RelayServerConfig& cfg, const LogCallback& log,
     srv->Get(R"(/ota/([A-Za-z0-9_-]+)/manifest\.plist)", [this](const httplib::Request& req, httplib::Response& res) {
         std::string token = req.matches[1];
         HostedOtaPackage pkg;
+        DeliveryCallback dcb;
         {
             std::lock_guard<std::mutex> lk(mutex_);
             auto it = packages_.find(token);
@@ -194,17 +266,22 @@ bool OtaRelayServer::start(const RelayServerConfig& cfg, const LogCallback& log,
                 return;
             }
             pkg = it->second;
+            dcb = delivery_cb_;
         }
         std::string ipa_url = base_url() + "/ota/" + token + "/app.ipa";
         std::string plist_xml = build_manifest_plist(ipa_url, pkg.bundle_id, pkg.version, pkg.display_name);
-        res.set_content(plist_xml, "application/xml");
+        res.set_header("Cache-Control", "no-store");
+        res.set_content(plist_xml, "text/xml");
+        if (dcb && req.method != "HEAD") dcb(token, "manifest");
         if (log_cb_) log_cb_(LogLevel::Info, "Served OTA manifest.plist for " + pkg.display_name + " (" + token + ")");
     });
 
-    // Stream signed .ipa to iOS appstored
+    // Stream signed .ipa to iOS appstored / itunesstored (with full HEAD & HTTP Range support!)
     srv->Get(R"(/ota/([A-Za-z0-9_-]+)/app\.ipa)", [this](const httplib::Request& req, httplib::Response& res) {
         std::string token = req.matches[1];
+        bool is_head = (req.method == "HEAD");
         HostedOtaPackage pkg;
+        DeliveryCallback dcb;
         {
             std::lock_guard<std::mutex> lk(mutex_);
             auto it = packages_.find(token);
@@ -213,8 +290,9 @@ bool OtaRelayServer::start(const RelayServerConfig& cfg, const LogCallback& log,
                 res.set_content("IPA token not found", "text/plain");
                 return;
             }
-            it->second.download_count++;
+            if (!is_head) it->second.download_count++;
             pkg = it->second;
+            dcb = delivery_cb_;
         }
         std::error_code ec;
         if (!fs::exists(pkg.ipa_path, ec)) {
@@ -228,12 +306,18 @@ bool OtaRelayServer::start(const RelayServerConfig& cfg, const LogCallback& log,
             res.status = 500;
             return;
         }
-        if (log_cb_) log_cb_(LogLevel::Info, "Streaming signed IPA to iOS: " + pkg.display_name);
+        res.set_header("Accept-Ranges", "bytes");
+        res.set_header("Cache-Control", "no-store");
+        if (!is_head) {
+            if (dcb) dcb(token, "downloading");
+            if (log_cb_) log_cb_(LogLevel::Info, "iOS sta scaricando l'IPA firmata: " + pkg.display_name);
+        }
 
         res.set_content_provider(
             file_size,
             "application/octet-stream",
             [ifs](size_t offset, size_t length, httplib::DataSink& sink) {
+                ifs->clear();
                 ifs->seekg(static_cast<std::streamoff>(offset));
                 std::vector<char> buf(std::min<size_t>(length, 131072));
                 ifs->read(buf.data(), static_cast<std::streamsize>(buf.size()));
@@ -242,8 +326,12 @@ bool OtaRelayServer::start(const RelayServerConfig& cfg, const LogCallback& log,
                 sink.write(buf.data(), static_cast<size_t>(got));
                 return true;
             },
-            [this, token, pkg](bool success) {
-                if (success && pkg.delete_after_download) {
+            [this, token, pkg, is_head, dcb](bool success) {
+                if (!is_head && success) {
+                    if (dcb) dcb(token, "delivered");
+                    if (log_cb_) log_cb_(LogLevel::Success, "IPA trasferita a iOS! Controlla la schermata Home.");
+                }
+                if (!is_head && success && pkg.delete_after_download) {
                     std::error_code ec2;
                     fs::remove(pkg.ipa_path, ec2);
                     std::lock_guard<std::mutex> lk(mutex_);
@@ -252,7 +340,7 @@ bool OtaRelayServer::start(const RelayServerConfig& cfg, const LogCallback& log,
             });
     });
 
-    // Landing page for opening in Safari on iOS (1-tap install button!)
+    // KSign / Feather-style Stealth Carbon Safari handoff page (triggers itms-services:// immediately!)
     srv->Get(R"(/install/([A-Za-z0-9_-]+))", [this](const httplib::Request& req, httplib::Response& res) {
         std::string token = req.matches[1];
         HostedOtaPackage pkg;
@@ -266,17 +354,29 @@ bool OtaRelayServer::start(const RelayServerConfig& cfg, const LogCallback& log,
             }
             pkg = it->second;
         }
-        std::string itms = build_itms_url(base_url() + "/ota/" + token + "/manifest.plist");
+        std::string itms = !pkg.custom_itms_url.empty()
+                               ? pkg.custom_itms_url
+                               : build_itms_url(base_url() + "/ota/" + token + "/manifest.plist");
+        std::string safe_name = html_escape(pkg.display_name);
+        std::string safe_bid = html_escape(pkg.bundle_id);
+        std::string safe_ver = html_escape(pkg.version);
         std::ostringstream html;
-        html << "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
-             << "<title>Sidelio OTA - " << pkg.display_name << "</title>"
-             << "<style>body{background:#090B12;color:#F5F7FF;font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}"
-             << ".card{background:#121626;border:1px solid #2A3150;border-radius:24px;padding:32px;max-width:360px;text-align:center;box-shadow:0 20px 60px rgba(124,92,255,.25)}"
-             << "a.btn{display:inline-block;margin-top:20px;padding:14px 28px;border-radius:14px;background:linear-gradient(135deg,#7C5CFF,#00E5FF);color:#090B12;font-weight:700;text-decoration:none}</style></head>"
-             << "<body><div class='card'><h2>" << pkg.display_name << "</h2><p style='color:#9AA3C2'>" << pkg.bundle_id
-             << " · v" << pkg.version << "</p><a class='btn' href='" << itms << "'>Install on iOS</a>"
-             << "<p style='font-size:12px;color:#6E7796;margin-top:20px'>Powered by Sidelio by crepuscolo</p></div></body></html>";
-        res.set_content(html.str(), "text/html");
+        html << "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+             << "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+             << "<title>Sidelio Install - " << safe_name << "</title>"
+             << "<style>body{background:#070708;color:#F5F5F7;font-family:-apple-system,sans-serif;"
+             << "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;box-sizing:border-box}"
+             << ".card{background:#141417;border:1px solid #28282E;border-radius:20px;padding:28px;max-width:360px;width:100%;text-align:center}"
+             << "h2{margin:0 0 6px;font-size:20px}p{margin:6px 0;color:#9E9EA8;font-size:13px}"
+             << "a.btn{display:block;margin-top:20px;padding:14px 20px;border-radius:12px;background:#F4F4F7;color:#070708;font-weight:700;text-decoration:none;font-size:15px}"
+             << ".foot{font-size:11px;color:#6B6B75;margin-top:18px}</style>"
+             << "<script>window.onload=function(){window.location=" << nlohmann::json(itms).dump() << ";};</script></head>"
+             << "<body><div class='card'><h2>" << safe_name << "</h2><p>" << safe_bid
+             << " &middot; v" << safe_ver << "</p><p>Avvio installazione iOS (KSign Zero-Pair)...</p>"
+             << "<a class='btn' href='" << html_escape(itms) << "'>Installa su iPhone</a>"
+             << "<p class='foot'>Sidelio by crepuscolo &middot; 100% On-Device</p></div></body></html>";
+        res.set_header("Cache-Control", "no-store");
+        res.set_content(html.str(), "text/html; charset=utf-8");
     });
 
     // Zero-Trust Signed IPA Upload Endpoint (for iOS On-Device Relay Mode)
@@ -357,10 +457,21 @@ bool OtaRelayServer::start(const RelayServerConfig& cfg, const LogCallback& log,
         });
     }
 
-    if (!srv->bind_to_port(config_.bind_address, config_.port)) {
+    bool bound = false;
+    if (config_.port != 0) {
+        bound = srv->bind_to_port(config_.bind_address, config_.port);
+    }
+    if (!bound) {
+        int ephemeral = srv->bind_to_any_port(config_.bind_address);
+        if (ephemeral > 0) {
+            config_.port = static_cast<uint16_t>(ephemeral);
+            bound = true;
+        }
+    }
+    if (!bound) {
         impl_->http_srv.reset();
         impl_->https_srv.reset();
-        if (err) *err = "Failed to bind OTA Relay on " + config_.bind_address + ":" + std::to_string(config_.port);
+        if (err) *err = "Failed to bind OTA Server on " + config_.bind_address + ":" + std::to_string(config_.port);
         return false;
     }
 
@@ -371,7 +482,7 @@ bool OtaRelayServer::start(const RelayServerConfig& cfg, const LogCallback& log,
         }
         running_.store(false);
     });
-    if (log_cb_) log_cb_(LogLevel::Success, "Sidelio OTA Relay listening at " + base_url());
+    if (log_cb_) log_cb_(LogLevel::Success, "Sidelio OTA Server attivo su " + base_url());
     return true;
 }
 
@@ -406,6 +517,38 @@ std::string OtaRelayServer::register_local_ipa(const std::string& ipa_path,
         packages_[token] = std::move(pkg);
     }
     return build_itms_url(base_url() + "/ota/" + token + "/manifest.plist");
+}
+
+std::string OtaRelayServer::register_ksign_local_ipa(const std::string& ipa_path,
+                                                     const std::string& bundle_id,
+                                                     const std::string& display_name,
+                                                     const std::string& version,
+                                                     const std::string& plist_server_url,
+                                                     std::string& out_itms_url,
+                                                     std::string& out_install_page_url,
+                                                     bool delete_after_download) {
+    std::string token = Crypto::to_hex(Crypto::random_bytes(10), false);
+    std::string b = base_url();
+    std::string ipa_http_url = b + "/ota/" + token + "/app.ipa";
+    std::string manifest_https_url = build_ksign_manifest_url(
+        plist_server_url, ipa_http_url, bundle_id, version, display_name);
+    out_itms_url = build_itms_url(manifest_https_url);
+    out_install_page_url = b + "/install/" + token;
+
+    HostedOtaPackage pkg;
+    pkg.token = token;
+    pkg.ipa_path = ipa_path;
+    pkg.bundle_id = bundle_id.empty() ? "com.sidelio.app" : bundle_id;
+    pkg.display_name = display_name.empty() ? "Sidelio App" : display_name;
+    pkg.version = version.empty() ? "1.0" : version;
+    pkg.custom_itms_url = out_itms_url;
+    pkg.created_at = static_cast<int64_t>(std::time(nullptr));
+    pkg.delete_after_download = delete_after_download;
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        packages_[token] = std::move(pkg);
+    }
+    return out_itms_url;
 }
 
 bool OtaRelayServer::upload_to_relay(const std::string& relay_base_url,

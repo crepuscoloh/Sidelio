@@ -309,23 +309,38 @@ SideloadResult SidelioEngine::execute_sideload(const SideloadRequest& req,
         }
         res.success = true;
     } else if (req.method == InstallMethod::LocalHttpsOta) {
-        // On-Device Embedded HTTPS Ghost-Server + itms-services://
-        if (!local_relay_.is_running()) {
+        // KSign / Feather Zero-Pairing Semi-Local Engine:
+        // Serves the signed IPA over local loopback HTTP (127.0.0.1:<port>, or Wi-Fi IP if enabled)
+        // and uses a trusted HTTPS plist generator (https://api.palera.in/genPlist) for itms-services://.
+        // ZERO pairing file, ZERO VPN, ZERO root CA profile, ZERO IPA upload!
+        std::string bind_addr = vault_.ksign_use_lan_ip ? "0.0.0.0" : "127.0.0.1";
+        std::string host_ip = vault_.ksign_use_lan_ip ? OtaRelayServer::detect_local_lan_ip() : "127.0.0.1";
+        bool need_restart = !local_relay_.is_running() ||
+                            local_relay_.config().use_https ||
+                            local_relay_.config().bind_address != bind_addr ||
+                            local_relay_.config().public_host != host_ip;
+        if (need_restart) {
             RelayServerConfig rcfg;
-            rcfg.bind_address = "127.0.0.1";
-            rcfg.port = 8443;
-            rcfg.use_https = true;
+            rcfg.bind_address = bind_addr;
+            rcfg.public_host = host_ip;
+            rcfg.port = 8088; // Auto-falls back to any free port if 8088 is occupied
+            rcfg.use_https = false;
             rcfg.storage_dir = (fs::path(vault_.data_dir()) / "local_ota").string();
             if (!local_relay_.start(rcfg, log, &res.error_message)) {
                 emit(LogLevel::Error, res.error_message);
                 return res;
             }
         }
-        res.ota_itms_url = local_relay_.register_local_ipa(
-            res.signed_ipa_path, res.final_bundle_id, res.final_display_name,
-            !req.patch.custom_version.empty() ? req.patch.custom_version : ipa_info.version, false);
-        emit(LogLevel::Success, "Local HTTPS OTA ready: " + res.ota_itms_url);
-        report(1.0f, "Ready for iOS OTA Install!");
+        std::string plist_srv = !req.ksign_plist_server.empty() ? req.ksign_plist_server : vault_.ksign_plist_server;
+        if (plist_srv.empty()) plist_srv = "https://api.palera.in/genPlist";
+
+        std::string ver = !req.patch.custom_version.empty() ? req.patch.custom_version : ipa_info.version;
+        local_relay_.register_ksign_local_ipa(
+            res.signed_ipa_path, res.final_bundle_id, res.final_display_name, ver,
+            plist_srv, res.ota_itms_url, res.ota_install_page_url, false);
+
+        emit(LogLevel::Success, "KSign Zero-Pair pronto su " + local_relay_.base_url() + " (nessun pairing file richiesto!)");
+        report(1.0f, "Pronto! Conferma l'installazione su iOS...");
         res.success = true;
     } else if (req.method == InstallMethod::RelayServerOta) {
         // Zero-Trust Cloud/LAN Relay Bridge

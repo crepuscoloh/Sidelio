@@ -38,11 +38,10 @@
 
 L'app nativa **`Sidelio-iOS.ipa`** integra l'intero motore `sidelio_core` C++20 compilato nativamente per `arm64-apple-ios`, con **tema Clean Nero & Grigio**, **File Picker nativo `asCopy:YES`**, **Libreria IPA Locale**, **Download da URL**, **Export/Share IPA firmata** e supporto completo sia per **certificati gratuiti (Apple ID)** sia per **certificati a pagamento come KravaSign (`.p12` + `.mobileprovision`/`.mobilecert`)** con **3 motori di installazione on-device**:
 
-1. **Engine 1 — Loopback Lockdown VPN (Gratis & Paid, 100% On-Device, Zero PC)**
-   - Esporta il file `.mobiledevicepairing` dal tuo iPhone con 1 click da Sidelio Desktop (`On-Device & Relay`).
-   - Attiva un tunnel loopback VPN su iOS (es. StosVPN / WireGuard verso `10.7.0.1`) e Sidelio iOS comunica direttamente con il proprio `lockdownd` (`10.7.0.1:62078`) — con tester connessione integrato — per firmare, installare e rinnovare app ogni 7 giorni completamente on-device!
-2. **Engine 2 — Local HTTPS Ghost-Server (`itms-services://`, Paid Cert, 100% On-Device)**
-   - Sidelio iOS firma l'IPA localmente sul processore dell'iPhone in C++20 (la tua chiave `.p12` **non lascia MAI il dispositivo!**), avvia un server HTTPS OpenSSL integrato su `127.0.0.1:8443` e lancia l'installazione OTA nativa di iOS.
+1. **Engine 1 — KSign Zero-Pair On-Device (Consigliato — Nessun Pairing File, Nessuna VPN!)**
+   - Ispirato alla tecnologia di **KSign / Feather / ESign**: Sidelio iOS firma l'IPA localmente sul processore dell'iPhone in C++20 (la tua chiave `.p12` e la tua `.ipa` **non lasciano MAI il dispositivo!**), avvia un server HTTP locale (`127.0.0.1:8088` con pieno supporto `HEAD` / `Range 206` e opzione IP Wi-Fi `en0`), mantiene attivo il processo in background con audio silenzioso (`MixWithOthers`) e avvia l'installazione nativa `itms-services://` via manifest HTTPS (`api.palera.in/genPlist`) + fallback `SFSafariViewController` — **zero pairing file, zero VPN, zero profili CA!**
+2. **Engine 2 — Loopback Lockdown VPN (Opzionale — Apple ID 7g con StosVPN)**
+   - Necessario solo per Apple ID gratuiti 7 giorni on-device: importa il file `.mobiledevicepairing` (supporta plist XML/Binario, `<string>` PEM e JSON JitterbugPair / SideStore / StikDebug / pymobiledevice3) e connettiti a `lockdownd` (`10.7.0.1:62078`) via StosVPN / WireGuard.
 3. **Engine 3 — Sidelio Zero-Trust Relay Server (`sidelio-server`)**
    - Connettiti a un'istanza `sidelio-server` (avviabile direttamente da Sidelio Desktop o su qualsiasi VPS/Cloudflare Tunnel): l'iPhone firma l'IPA localmente e carica solo il pacchetto già firmato per ottenere un link HTTPS effimero `itms-services://` (auto-eliminato dopo l'installazione).
 
@@ -64,10 +63,10 @@ L'app nativa **`Sidelio-iOS.ipa`** integra l'intero motore `sidelio_core` C++20 
 
 Scarica i binari precompilati dalla sezione **[Releases](https://github.com/crepuscoloh/Sidelio/releases)**:
 
-- **Windows (x64)**: `Sidelio-v1.1.2-Windows-x64.zip` (`Sidelio.exe`, `sidelio-cli.exe`, `sidelio-server.exe`)
-- **Linux (x86_64)**: `Sidelio-v1.1.2-Linux-x86_64.tar.gz` & `Sidelio-v1.1.2-Linux-x86_64.deb`
-- **macOS (arm64 / Apple Silicon)**: `Sidelio-v1.1.2-macOS-arm64.dmg` (`Sidelio.app`, `sidelio-cli`, `sidelio-server`)
-- **iOS On-Device (arm64)**: `Sidelio-v1.1.2-iOS-OnDevice.ipa` (installabile via Sidelio Desktop, Sideloadly, TrollStore o KravaSign!)
+- **Windows (x64)**: `Sidelio-v1.1.3-Windows-x64.zip` (`Sidelio.exe`, `sidelio-cli.exe`, `sidelio-server.exe`)
+- **Linux (x86_64)**: `Sidelio-v1.1.3-Linux-x86_64.tar.gz` & `Sidelio-v1.1.3-Linux-x86_64.deb`
+- **macOS (arm64 / Apple Silicon)**: `Sidelio-v1.1.3-macOS-arm64.dmg` (`Sidelio.app`, `sidelio-cli`, `sidelio-server`)
+- **iOS On-Device (arm64)**: `Sidelio-v1.1.3-iOS-OnDevice.ipa` (installabile via Sidelio Desktop, Sideloadly, TrollStore o KravaSign!)
 
 ---
 

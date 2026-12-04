@@ -100,6 +100,8 @@ bool Vault::load() {
         if (j.contains("active_cert_id")) active_cert_id = j["active_cert_id"].get<std::string>();
         if (j.contains("anisette_server")) anisette_server = j["anisette_server"].get<std::string>();
         if (j.contains("relay_server_url")) relay_server_url = j["relay_server_url"].get<std::string>();
+        if (j.contains("ksign_plist_server")) ksign_plist_server = j["ksign_plist_server"].get<std::string>();
+        if (j.contains("ksign_use_lan_ip")) ksign_use_lan_ip = j["ksign_use_lan_ip"].get<bool>();
         if (j.contains("pairing_file_path")) pairing_file_path = j["pairing_file_path"].get<std::string>();
         if (j.contains("loopback_host")) loopback_host = j["loopback_host"].get<std::string>();
         if (j.contains("language")) language = j["language"].get<std::string>();
@@ -192,6 +194,8 @@ bool Vault::save() const {
     j["active_cert_id"] = active_cert_id;
     j["anisette_server"] = anisette_server;
     j["relay_server_url"] = relay_server_url;
+    j["ksign_plist_server"] = ksign_plist_server;
+    j["ksign_use_lan_ip"] = ksign_use_lan_ip;
     j["pairing_file_path"] = pairing_file_path;
     j["loopback_host"] = loopback_host;
     j["language"] = language;

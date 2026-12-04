@@ -1,3 +1,5 @@
+#define CPPHTTPLIB_OPENSSL_SUPPORT
+
 #include "sidelio/apple_auth.hpp"
 #include "sidelio/crypto.hpp"
 #include "sidelio/ipa_patcher.hpp"
@@ -5,8 +7,12 @@
 #include "sidelio/ota_relay.hpp"
 #include "sidelio/plist.hpp"
 #include "sidelio/sidelio_engine.hpp"
+#include "sidelio/usbmux.hpp"
 #include "sidelio/zip_archive.hpp"
 
+#include "httplib.h"
+
+#include <atomic>
 #include <cassert>
 #include <cstring>
 #include <filesystem>
@@ -627,6 +633,163 @@ int main() {
         CHECK(itms_url.rfind("itms-services://?action=download-manifest&url=", 0) == 0);
         relay.stop();
         std::cout << "  [OK] Zero-Trust OTA Relay Server upload & itms-services:// manifest generation\n";
+
+        // 5. Test PairRecord multi-format parser (XML <string> PEM, nested PairRecord dict, JSON Jitterbug/SideStore/pymobiledevice3!)
+        {
+            const std::string fake_cert = "-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n-----END CERTIFICATE-----\n";
+            const std::string fake_key  = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n";
+
+            // (a) XML plist where HostCertificate & HostPrivateKey are <string> PEM instead of <data>
+            {
+                PlistDict pd;
+                pd["HostID"] = PlistValue("HOST-STRING-PEM-001");
+                pd["SystemBUID"] = PlistValue("BUID-001");
+                pd["HostCertificate"] = PlistValue(fake_cert);
+                pd["HostPrivateKey"] = PlistValue(fake_key);
+                std::string xml = Plist::to_xml(PlistValue(pd), true);
+                Bytes raw(xml.begin(), xml.end());
+                std::string perr;
+                auto pr = PairRecord::from_plist_bytes(raw, &perr);
+                CHECK(pr.has_value());
+                CHECK(pr->host_id == "HOST-STRING-PEM-001");
+                CHECK(std::string(pr->host_cert_pem.begin(), pr->host_cert_pem.end()) == fake_cert);
+                CHECK(std::string(pr->host_key_pem.begin(), pr->host_key_pem.end()) == fake_key);
+            }
+
+            // (b) Nested {"PairRecord": {...}} dictionary + binary plist
+            {
+                PlistDict inner;
+                inner["HostID"] = PlistValue("HOST-NESTED-002");
+                inner["HostCertificate"] = PlistValue(Bytes(fake_cert.begin(), fake_cert.end()));
+                inner["HostPrivateKey"] = PlistValue(Bytes(fake_key.begin(), fake_key.end()));
+                PlistDict outer;
+                outer["PairRecord"] = PlistValue(std::move(inner));
+                Bytes bplist = Plist::to_binary(PlistValue(outer));
+                std::string perr;
+                auto pr = PairRecord::from_plist_bytes(bplist, &perr);
+                CHECK(pr.has_value());
+                CHECK(pr->host_id == "HOST-NESTED-002");
+            }
+
+            // (c) JSON pairing file (JitterbugPair / SideStore / StikDebug / pymobiledevice3 format)
+            {
+                std::string cert_b64 = Plist::base64_encode(reinterpret_cast<const uint8_t*>(fake_cert.data()), fake_cert.size());
+                std::string key_b64 = Plist::base64_encode(reinterpret_cast<const uint8_t*>(fake_key.data()), fake_key.size());
+                std::string json_pair = "{\"host_id\":\"HOST-JSON-003\",\"host_certificate\":\"" + cert_b64 +
+                                        "\",\"host_private_key\":\"" + key_b64 + "\"}";
+                Bytes raw(json_pair.begin(), json_pair.end());
+                std::string perr;
+                auto pr = PairRecord::from_plist_bytes(raw, &perr);
+                CHECK(pr.has_value());
+                CHECK(pr->host_id == "HOST-JSON-003");
+                CHECK(std::string(pr->host_cert_pem.begin(), pr->host_cert_pem.end()) == fake_cert);
+                CHECK(std::string(pr->host_key_pem.begin(), pr->host_key_pem.end()) == fake_key);
+            }
+
+            // (d) Missing fields produce clear diagnostic + KSign hint
+            {
+                std::string bad = "{\"HostID\":\"ONLY-ID\"}";
+                Bytes raw(bad.begin(), bad.end());
+                std::string perr;
+                auto pr = PairRecord::from_plist_bytes(raw, &perr);
+                CHECK(!pr.has_value());
+                CHECK(perr.find("HostCertificate") != std::string::npos);
+                CHECK(perr.find("HostPrivateKey") != std::string::npos);
+                CHECK(perr.find("KSign") != std::string::npos);
+            }
+            std::cout << "  [OK] PairRecord multi-format parser (XML <string> PEM, nested bplist, JSON Jitterbug/SideStore)\n";
+        }
+
+        // 6. Test KSign / Feather Zero-Pairing Local HTTP Server (HEAD, Range 206, Stealth Carbon Safari handoff,
+        //    DeliveryCallback, ephemeral port fallback & end-to-end SidelioEngine LocalHttpsOta with NO pairing file!)
+        {
+            OtaRelayServer ksign_srv;
+            std::atomic<int> dl_started{0};
+            std::atomic<int> dl_delivered{0};
+            ksign_srv.set_delivery_callback([&](const std::string&, const std::string& ev) {
+                if (ev == "downloading") dl_started.fetch_add(1);
+                if (ev == "delivered") dl_delivered.fetch_add(1);
+            });
+
+            RelayServerConfig kcfg;
+            kcfg.bind_address = "127.0.0.1";
+            kcfg.port = 0; // Ephemeral port via bind_to_any_port
+            kcfg.use_https = false;
+            kcfg.storage_dir = (tmp / "ksign_ota").string();
+            CHECK(ksign_srv.start(kcfg, nullptr, &err));
+            CHECK(ksign_srv.port() > 0);
+
+            std::string k_itms, k_page;
+            ksign_srv.register_ksign_local_ipa(
+                req.output_ipa_path, "com.crepuscolo.demopro", "DemoApp Pro", "1.2.3",
+                "https://api.palera.in/genPlist", k_itms, k_page, false);
+
+            CHECK(k_itms.rfind("itms-services://?action=download-manifest&url=https%3A%2F%2Fapi.palera.in%2FgenPlist%3F", 0) == 0);
+            CHECK(k_itms.find("fetchurl%3Dhttp%253A%252F%252F127.0.0.1") != std::string::npos);
+            CHECK(k_page.rfind("http://127.0.0.1:" + std::to_string(ksign_srv.port()) + "/install/", 0) == 0);
+
+            std::string token = k_page.substr(k_page.rfind('/') + 1);
+            std::ifstream orig_ifs(req.output_ipa_path, std::ios::binary);
+            std::string orig_bytes((std::istreambuf_iterator<char>(orig_ifs)), std::istreambuf_iterator<char>());
+            CHECK(orig_bytes.size() > 128);
+
+            httplib::Client cli("127.0.0.1", ksign_srv.port());
+            cli.set_connection_timeout(5);
+            cli.set_read_timeout(10);
+
+            // (a) Stealth Carbon Safari handoff page (/install/<token>)
+            auto page_res = cli.Get("/install/" + token);
+            CHECK(page_res && page_res->status == 200);
+            CHECK(page_res->body.find("#070708") != std::string::npos);
+            CHECK(page_res->body.find("window.location=") != std::string::npos);
+            CHECK(page_res->body.find("itms-services://") != std::string::npos);
+
+            // (b) HEAD request to /ota/<token>/app.ipa (iOS itunesstored probes size first, must NOT fire delivered!)
+            auto head_res = cli.Head("/ota/" + token + "/app.ipa");
+            CHECK(head_res && head_res->status == 200);
+            CHECK(head_res->get_header_value("Accept-Ranges") == "bytes");
+            CHECK(std::stoull(head_res->get_header_value("Content-Length")) == orig_bytes.size());
+            CHECK(dl_delivered.load() == 0);
+
+            // (c) Range request (206 Partial Content) used by iOS appstored
+            httplib::Headers rhdr = {{"Range", "bytes=0-63"}};
+            auto range_res = cli.Get("/ota/" + token + "/app.ipa", rhdr);
+            CHECK(range_res && range_res->status == 206);
+            CHECK(range_res->body.size() == 64);
+            CHECK(range_res->body == orig_bytes.substr(0, 64));
+
+            // (d) Full GET download matches signed IPA byte-for-byte & fires DeliveryCallback!
+            auto full_res = cli.Get("/ota/" + token + "/app.ipa");
+            CHECK(full_res && full_res->status == 200);
+            CHECK(full_res->body == orig_bytes);
+            CHECK(dl_started.load() >= 1);
+            CHECK(dl_delivered.load() >= 1);
+            ksign_srv.stop();
+
+            // (e) End-to-end SidelioEngine LocalHttpsOta with Paid cert & ZERO pairing file + Vault persistence!
+            engine.vault().pairing_file_path.clear();
+            engine.vault().ksign_plist_server = "https://api.palera.in/genPlist";
+            engine.vault().ksign_use_lan_ip = false;
+            CHECK(engine.vault().save());
+
+            SidelioEngine engine_ksign((tmp / "vault").string());
+            CHECK(engine_ksign.vault().ksign_plist_server == "https://api.palera.in/genPlist");
+            CHECK(engine_ksign.vault().ksign_use_lan_ip == false);
+
+            SideloadRequest kreq;
+            kreq.ipa_path = unsigned_ipa;
+            kreq.method = InstallMethod::LocalHttpsOta;
+            kreq.use_paid_cert = true;
+            kreq.cert_vault_id = imported.id;
+            kreq.patch.compression_level = 0;
+
+            auto kres = engine_ksign.execute_sideload(kreq);
+            CHECK(kres.success);
+            CHECK(kres.ota_itms_url.rfind("itms-services://?action=download-manifest&url=", 0) == 0);
+            CHECK(kres.ota_install_page_url.find("/install/") != std::string::npos);
+            engine_ksign.local_relay().stop();
+            std::cout << "  [OK] KSign Zero-Pair local HTTP server (HEAD, Range 206, Safari handoff, DeliveryCallback, no pairing file!)\n";
+        }
     }
 
     fs::remove_all(tmp);

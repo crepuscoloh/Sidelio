@@ -9,7 +9,7 @@
 
 namespace sidelio {
 
-inline constexpr const char* kVersion = "1.1.2";
+inline constexpr const char* kVersion = "1.1.3";
 inline constexpr const char* kAppName = "Sidelio";
 inline constexpr const char* kDeveloperName = "crepuscolo";
 inline constexpr const char* kRepoUrl = "https://github.com/crepuscoloh/Sidelio";
@@ -178,7 +178,7 @@ struct PatchOptions {
 enum class InstallMethod {
     UsbOrWifiLockdown,   // Desktop usbmuxd / Wi-Fi lockdownd -> AFC -> installation_proxy
     LoopbackLockdown,    // On-device iOS via Loopback VPN (10.7.0.1:62078 + Pairing File)
-    LocalHttpsOta,       // On-device iOS embedded HTTPS server + itms-services://
+    LocalHttpsOta,       // On-device iOS KSign/Feather Zero-Pairing local HTTP server + trusted HTTPS manifest (itms-services://)
     RelayServerOta,      // Zero-Trust Sidelio Relay Server HTTPS + itms-services://
     ExportSignedIpa,     // Sign and save to output path only
 };
@@ -190,8 +190,9 @@ struct SideloadRequest {
     std::string output_ipa_path;       // Used when method == ExportSignedIpa
     std::string target_device_udid;    // Used when method == UsbOrWifiLockdown
     std::string loopback_host = "10.7.0.1";
-    std::string pairing_file_path;     // For LoopbackLockdown on iOS
+    std::string pairing_file_path;     // Optional: only for LoopbackLockdown on iOS
     std::string relay_server_url;      // For RelayServerOta
+    std::string ksign_plist_server;    // Optional override (default: https://api.palera.in/genPlist)
     bool use_paid_cert = false;
     std::string cert_vault_id;         // Paid/custom cert from vault
     std::string apple_id;              // Free Apple ID flow
@@ -203,6 +204,7 @@ struct SideloadResult {
     std::string error_message;
     std::string signed_ipa_path;
     std::string ota_itms_url;          // itms-services://?action=download-manifest&url=...
+    std::string ota_install_page_url;  // http://127.0.0.1:<port>/install/<token> (KSign Safari handoff page)
     std::string final_bundle_id;
     std::string final_display_name;
     double elapsed_seconds = 0.0;

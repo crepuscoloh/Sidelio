@@ -64,6 +64,8 @@ public:
     std::string active_cert_id;
     std::string anisette_server;
     std::string relay_server_url;
+    std::string ksign_plist_server = "https://api.palera.in/genPlist";
+    bool ksign_use_lan_ip = false; // false = 127.0.0.1 (works on Wi-Fi & 5G), true = Wi-Fi LAN IP (en0)
     std::string pairing_file_path;
     std::string loopback_host = "10.7.0.1";
     std::string language = "it"; // "it" or "en"
